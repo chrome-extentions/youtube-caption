@@ -154,7 +154,21 @@ async function getCaptionList(youtubeUrl) {
     });
 }
 
+// Download a caption track and merge it into sentences.
+// Prefer the json3 format, which has word times for auto-generated captions, falling back to XML.
 async function getCaptionJson(baseUrl, lang) {
+  try {
+    const url = new URL(baseUrl);
+    url.searchParams.set('fmt', 'json3');
+    const body = await (await fetch(url)).text();
+    const chunks = body ? parseJson3Captions(JSON.parse(body)) : [];
+    if (chunks.length) {
+      return mergeCaptionsIntoSentences(chunks, { lang });
+    }
+  } catch (error) {
+    console.warn('Could not load json3 captions, falling back to XML:', error);
+  }
+
   return fetch(baseUrl)
     .then(response => response.text())
     .then(xmlString => {

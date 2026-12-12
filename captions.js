@@ -69,6 +69,37 @@ function findSentenceStarts(text, lang) {
   return starts;
 }
 
+// Caption chunks from YouTube's json3 caption format. Auto-generated captions have a time for each word
+// (tOffsetMs), which gives exact sentence starts: each timed word becomes its own chunk.
+// Events without word times become one chunk per event.
+function parseJson3Captions(data) {
+  const chunks = [];
+  (data?.events || []).forEach(event => {
+    const segs = (event.segs || []).filter(seg => seg.utf8 && seg.utf8.trim());
+    if (!segs.length) {
+      return;
+    }
+
+    const eventStart = Number(event.tStartMs) || 0;
+    const eventEnd = eventStart + (Number(event.dDurationMs) || 0);
+    const hasWordTimes = segs.slice(1).some(seg => seg.tOffsetMs !== undefined);
+
+    if (!hasWordTimes) {
+      const text = event.segs.map(seg => seg.utf8 || '').join('');
+      chunks.push({ text, start: eventStart / 1000, dur: Math.max(0, eventEnd - eventStart) / 1000 });
+      return;
+    }
+
+    segs.forEach((seg, i) => {
+      const start = eventStart + (Number(seg.tOffsetMs) || 0);
+      const next = segs[i + 1];
+      const end = next ? eventStart + (Number(next.tOffsetMs) || 0) : eventEnd;
+      chunks.push({ text: seg.utf8, start: start / 1000, dur: Math.max(0, end - start) / 1000 });
+    });
+  });
+  return chunks;
+}
+
 // Merge caption chunks into full sentences so each one is translated as a whole.
 // A chunk containing the end of one sentence and the start of the next is split,
 // with timings interpolated by character position.
@@ -79,16 +110,32 @@ function mergeCaptionsIntoSentences(captions, options = {}) {
     maxGap = MAX_CAPTION_GAP
   } = options;
 
+  const parsed = captions.map(caption => ({
+    rawText: String(caption.text ?? '').replace(/\s+/g, ' '),
+    start: parseFloat(caption.start) || 0,
+    duration: parseFloat(caption.dur) || 0
+  }));
+
+  // A caption shown until after the next one starts (e.g. auto-generated captions, shown two lines
+  // at a time) is spoken only until then: limit its duration so timings interpolated inside it are not late
+  let nextStart = Infinity;
+  for (let i = parsed.length - 1; i >= 0; i--) {
+    const caption = parsed[i];
+    if (!caption.rawText.trim()) {
+      continue;
+    }
+    if (nextStart > caption.start) {
+      caption.duration = Math.min(caption.duration, nextStart - caption.start);
+    }
+    nextStart = Math.min(nextStart, caption.start);
+  }
+
   // Normalize chunks and build the full transcript with each chunk's offset.
   // Chunks are split at speaker change markers, which are dropped and always start a new sentence.
   const chunks = [];
   let text = '';
   let pendingSpeakerChange = false;
-  captions.forEach(caption => {
-    const rawText = String(caption.text ?? '').replace(/\s+/g, ' ');
-    const start = parseFloat(caption.start) || 0;
-    const duration = parseFloat(caption.dur) || 0;
-
+  parsed.forEach(({ rawText, start, duration }) => {
     splitOnSpeakerChange(rawText).forEach(part => {
       pendingSpeakerChange = pendingSpeakerChange || part.speakerChange;
       const chunkText = rawText.slice(part.from, part.to).trim();
@@ -255,6 +302,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     joinCaptionText,
     findSentenceStarts,
+    parseJson3Captions,
     mergeCaptionsIntoSentences,
     binarySearch,
     captionIndexAt,

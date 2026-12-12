@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   joinCaptionText,
   findSentenceStarts,
+  parseJson3Captions,
   mergeCaptionsIntoSentences,
   binarySearch,
   captionIndexAt,
@@ -189,6 +190,28 @@ test('mergeCaptionsIntoSentences', async (t) => {
     assert.deepEqual(texts(result), ['first speaker talking', 'second speaker']);
   });
 
+  await t.test('limits a caption that overlaps the next one to when the next one starts', () => {
+    // Auto-generated captions stay on screen while the next line is spoken
+    const result = mergeCaptionsIntoSentences([
+      chunk('so that part is done.', 0, 4),
+      chunk('Next we look', 2, 4),
+      chunk('at tests.', 4, 2)
+    ]);
+    assert.deepEqual(texts(result), ['so that part is done.', 'Next we look at tests.']);
+    assert.deepEqual(result.map(({ start, dur }) => [start, dur]), [['0.000', '2.000'], ['2.000', '4.000']]);
+  });
+
+  await t.test('interpolates a sentence start inside an overlapping caption from its spoken part', () => {
+    // "Next" starts 14 of 26 characters in: interpolated over the 2s before the next caption (1.077s),
+    // not over the 6s the caption is shown (3.231s)
+    const result = mergeCaptionsIntoSentences([
+      chunk('That is done. Next we look', 0, 6),
+      chunk('at tests.', 2, 2)
+    ]);
+    assert.deepEqual(texts(result), ['That is done.', 'Next we look at tests.']);
+    assert.equal(result[1].start, '1.077');
+  });
+
   await t.test('falls back to punctuation rules without Intl.Segmenter', (t) => {
     const segmenter = Intl.Segmenter;
     Intl.Segmenter = undefined;
@@ -201,6 +224,63 @@ test('mergeCaptionsIntoSentences', async (t) => {
     ]);
 
     assert.deepEqual(texts(result), ['Hello Mr. Smith.', 'Done.', 'Next one.']);
+  });
+});
+
+test('parseJson3Captions', async (t) => {
+  await t.test('returns no chunks for missing or empty data', () => {
+    assert.deepEqual(parseJson3Captions(undefined), []);
+    assert.deepEqual(parseJson3Captions({}), []);
+    assert.deepEqual(parseJson3Captions({ events: [{ tStartMs: 0, dDurationMs: 1000 }] }), []);
+  });
+
+  await t.test('makes one chunk per timed word of auto-generated captions', () => {
+    const chunks = parseJson3Captions({
+      events: [
+        { tStartMs: 0, dDurationMs: 5000, id: 1, wpWinPosId: 1, wsWinStyleId: 1 },
+        {
+          tStartMs: 1000, dDurationMs: 4000, wWinId: 1,
+          segs: [{ utf8: 'so', acAsrConf: 0 }, { utf8: ' done.', tOffsetMs: 400 }, { utf8: ' Next', tOffsetMs: 1500 }]
+        },
+        { tStartMs: 2900, dDurationMs: 2100, wWinId: 1, aAppend: 1, segs: [{ utf8: '\n' }] },
+        { tStartMs: 3000, dDurationMs: 3000, wWinId: 1, segs: [{ utf8: 'we' }, { utf8: ' go.', tOffsetMs: 300 }] }
+      ]
+    });
+
+    assert.deepEqual(chunks.map(c => [c.text, c.start, c.dur]), [
+      ['so', 1, 0.4],
+      [' done.', 1.4, 1.1],
+      [' Next', 2.5, 2.5],
+      ['we', 3, 0.3],
+      [' go.', 3.3, 2.7]
+    ]);
+  });
+
+  await t.test('makes one chunk per event without word times', () => {
+    const chunks = parseJson3Captions({
+      events: [
+        { tStartMs: 500, dDurationMs: 2000, segs: [{ utf8: 'Hello\nthere, ' }, { utf8: 'friend.' }] },
+        { tStartMs: 3000, dDurationMs: 1000, segs: [{ utf8: 'Bye.' }] }
+      ]
+    });
+
+    assert.deepEqual(chunks, [
+      { text: 'Hello\nthere, friend.', start: 0.5, dur: 2 },
+      { text: 'Bye.', start: 3, dur: 1 }
+    ]);
+  });
+
+  await t.test('gives a sentence starting mid-line the exact time of its first word', () => {
+    const chunks = parseJson3Captions({
+      events: [
+        { tStartMs: 1000, dDurationMs: 6000, segs: [{ utf8: 'that is' }, { utf8: ' done.', tOffsetMs: 300 }, { utf8: ' Next', tOffsetMs: 2700 }, { utf8: ' we', tOffsetMs: 2900 }] },
+        { tStartMs: 4200, dDurationMs: 3000, segs: [{ utf8: 'look' }, { utf8: ' at it.', tOffsetMs: 200 }] }
+      ]
+    });
+    const result = mergeCaptionsIntoSentences(chunks);
+
+    assert.deepEqual(texts(result), ['that is done.', 'Next we look at it.']);
+    assert.equal(result[1].start, '3.700');
   });
 });
 

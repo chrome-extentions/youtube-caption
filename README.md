@@ -8,6 +8,7 @@ A Chrome extension that shows YouTube captions, with a translation underneath, i
 - **Whole sentences**: caption fragments are merged into complete sentences before they are translated, so translations keep their context. Abbreviations like "Mr." or "e.g.", decimal numbers, Chinese and Japanese text, and speaker changes (`>>`) are handled.
 - **Sentence navigation**: go back to the start of the sentence or jump to the next one, instead of skipping a fixed 5 seconds.
 - **Floating player controls**: play/pause, previous/next sentence, back/forward 5 seconds, and a seek bar.
+- **Copy a sentence**: press `C` to copy the sentence on screen, for example to save it to your notes or flashcards.
 - **Settings with live preview**: caption track, translation language, color, font size, and show/hide for each line. Settings are saved with your Chrome profile.
 - **Follows YouTube navigation**: captions reload when you open another video in the same tab.
 
@@ -39,6 +40,7 @@ Click the caption window first so it has focus.
 | `←` | Replay the current sentence from its start. Press again right away to go to the previous sentence |
 | `→` | Next sentence |
 | `Shift` + `←` / `→` | Back / forward 5 seconds |
+| `C` | Copy the current sentence to the clipboard |
 | `Esc` | Close settings |
 
 ### Translation languages
@@ -48,7 +50,9 @@ Vietnamese, English, Chinese, Indonesian, Spanish, French, German, Japanese, Kor
 ## How it works
 
 - `content.js` reads the video's caption tracks from the watch page and downloads the selected track. YouTube returns empty captions without a PO token. `background.js` picks that token up from the player's own caption requests, and the content script waits for it before loading captions.
+- Captions are downloaded in YouTube's `json3` format, which has a time for each word in auto-generated captions, so a sentence starting mid-line gets the exact time of its first word. Captions without word times fall back to an estimate based on character position. If `json3` fails, the XML format is used.
 - `captions.js` merges caption fragments into sentences and finds the caption for the current time. It has no browser dependencies, so it is unit tested with Node.
+- Sentence jumps land 0.4 seconds before the sentence starts, so its first word is heard in full.
 - `pip-ui.js` builds the floating window: captions, controls, and settings.
 - Translations come from Google Translate's public endpoint (`translate.googleapis.com`). Each sentence is translated once and then cached.
 

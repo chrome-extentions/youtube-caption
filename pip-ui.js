@@ -84,6 +84,25 @@ const pipStyles = `
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  /* Short notice, e.g. after copying the sentence */
+  #toast {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translate(-50%, -6px);
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--field);
+    color: var(--text);
+    font-size: 12px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s, transform 0.15s;
+    z-index: 10;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
   /* Controls */
   #controls { flex: none; padding: 0 10px 6px; user-select: none; }
   #progress { height: 14px; display: flex; align-items: center; cursor: pointer; }
@@ -273,6 +292,7 @@ function pipTemplate() {
           <p id="translate-caption"></p>
         </div>
       </main>
+      <div id="toast" role="status" aria-live="polite"></div>
       <footer id="controls">
         <div id="progress" title="Seek"><div class="track"><div id="progress-fill"></div></div></div>
         <div class="bar">
@@ -305,6 +325,7 @@ function pipTemplate() {
             <dt><kbd>←</kbd></dt><dd>Replay sentence (twice: previous)</dd>
             <dt><kbd>→</kbd></dt><dd>Next sentence</dd>
             <dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 5 seconds</dd>
+            <dt><kbd>C</kbd></dt><dd>Copy sentence</dd>
             <dt><kbd>Esc</kbd></dt><dd>Close settings</dd>
           </dl>
         </div>
@@ -373,6 +394,47 @@ function populateSourceLangs() {
   if (captionsTrackVssId) {
     select.value = captionsTrackVssId;
   }
+}
+
+// Briefly show a short notice at the top of the PiP window
+function showToast(text) {
+  const toast = pipElement('toast');
+  if (!toast) {
+    return;
+  }
+  toast.textContent = text;
+  toast.classList.add('show');
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => toast.classList.remove('show'), 1200);
+}
+
+// Copy the sentence currently shown in the PiP window to the clipboard
+async function copyCurrentSentence() {
+  const text = captionsJson[currentCaptionIndex]?.text?.trim();
+  if (!text) {
+    showToast('No sentence to copy');
+    return;
+  }
+  const doc = pipWindowState.window?.document;
+  try {
+    await pipWindowState.window.navigator.clipboard.writeText(text);
+  } catch (error) {
+    // Fallback when the async clipboard API is not allowed
+    const textarea = doc.createElement('textarea');
+    textarea.value = text;
+    textarea.style.cssText = 'position: fixed; opacity: 0;';
+    doc.body.append(textarea);
+    textarea.select();
+    const copied = doc.execCommand('copy');
+    textarea.remove();
+    doc.body.focus();
+    if (!copied) {
+      console.error('Could not copy sentence:', error);
+      showToast('Could not copy');
+      return;
+    }
+  }
+  showToast('Copied');
 }
 
 function showCaptionsLoadResult() {
@@ -540,8 +602,12 @@ async function createContent(pipWindow) {
     const isSpace = event.code === 'Space' || event.key === ' ';
     const isArrowLeft = event.key === 'ArrowLeft';
     const isArrowRight = event.key === 'ArrowRight';
+    const isCopy = event.key.toLowerCase() === 'c' && !event.ctrlKey && !event.metaKey && !event.altKey;
 
-    if (isSpace) {
+    if (isCopy) {
+      event.preventDefault();
+      copyCurrentSentence();
+    } else if (isSpace) {
       event.preventDefault();
       togglePlay();
     } else if (isArrowLeft || isArrowRight) {
