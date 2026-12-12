@@ -200,8 +200,9 @@ const SEEK_EPSILON = 0.05; // seconds
 // (caption timings, especially interpolated ones, often start slightly late).
 // Captions are also shown this early, so the caption matches the sentence being jumped to.
 const SENTENCE_LEAD = 0.4; // seconds
-// Going back this long after a sentence started replays it instead of going to the previous one
-const RESTART_THRESHOLD = 1.5; // seconds
+// Going back replays the current sentence, unless the video is still within this long of its jump point
+// (e.g. right after a jump), where it goes to the previous sentence so repeated presses keep going back
+const RESTART_THRESHOLD = 0.5; // seconds
 
 // Index of the caption shown at currentTime, tolerant of seek precision
 function captionIndexAt(captions, currentTime, options = {}) {
@@ -210,8 +211,8 @@ function captionIndexAt(captions, currentTime, options = {}) {
 }
 
 // Time to seek to for the previous (direction < 0) or next (direction > 0) sentence, or null if there is none.
-// Going back replays the current sentence from its start, unless it started less than
-// restartThreshold seconds ago, in which case it goes to the start of the previous sentence.
+// Going back replays the current sentence from its start, unless the video is within restartThreshold
+// seconds of that point (already at the start), in which case it goes to the previous sentence.
 // Sentence starts are moved lead seconds earlier.
 function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
   const { restartThreshold = RESTART_THRESHOLD, lead = SENTENCE_LEAD } = options;

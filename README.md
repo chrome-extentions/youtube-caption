@@ -36,7 +36,7 @@ Click the caption window first so it has focus.
 | Key | Action |
 | --- | --- |
 | `Space` | Play / pause |
-| `←` | Back to the start of the sentence. Within the first 1.5 seconds of a sentence, go to the previous sentence instead |
+| `←` | Replay the current sentence from its start. Press again right away to go to the previous sentence |
 | `→` | Next sentence |
 | `Shift` + `←` / `→` | Back / forward 5 seconds |
 | `Esc` | Close settings |

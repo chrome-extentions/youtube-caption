@@ -278,7 +278,7 @@ function pipTemplate() {
         <div class="bar">
           <div class="bar-side"><span id="time">0:00 / 0:00</span></div>
           <div class="buttons">
-            <button type="button" class="icon-btn" id="prevSentenceButton" title="Previous sentence (←)" aria-label="Previous sentence">${ICONS.prevSentence}</button>
+            <button type="button" class="icon-btn" id="prevSentenceButton" title="Replay sentence, press again for previous (←)" aria-label="Replay sentence">${ICONS.prevSentence}</button>
             <button type="button" class="icon-btn" id="prev5sButton" title="Back 5 seconds (Shift + ←)" aria-label="Back 5 seconds">${ICONS.back5}</button>
             <button type="button" class="icon-btn primary" id="playPauseButton"></button>
             <button type="button" class="icon-btn" id="next5sButton" title="Forward 5 seconds (Shift + →)" aria-label="Forward 5 seconds">${ICONS.forward5}</button>
@@ -302,7 +302,8 @@ function pipTemplate() {
           ${groups}
           <dl class="shortcuts">
             <dt><kbd>Space</kbd></dt><dd>Play / pause</dd>
-            <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous / next sentence</dd>
+            <dt><kbd>←</kbd></dt><dd>Replay sentence (twice: previous)</dd>
+            <dt><kbd>→</kbd></dt><dd>Next sentence</dd>
             <dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 5 seconds</dd>
             <dt><kbd>Esc</kbd></dt><dd>Close settings</dd>
           </dl>

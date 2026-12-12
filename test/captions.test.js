@@ -258,20 +258,25 @@ test('findSentenceSeekTime', async (t) => {
   await t.test('lands exactly on the sentence start without a lead', () => {
     const options = { lead: 0 };
     assert.equal(findSentenceSeekTime(captions, 12, -1, options), 9);
-    assert.equal(findSentenceSeekTime(captions, 9.5, -1, options), 4);
+    assert.equal(findSentenceSeekTime(captions, 9.2, -1, options), 4);
     assert.equal(findSentenceSeekTime(captions, 4, -1, options), 1);
     assert.equal(findSentenceSeekTime(captions, 4, 1, options), 9);
   });
 
-  await t.test('going back near the start of a sentence goes to the previous one', () => {
-    near(findSentenceSeekTime(captions, 9.5, -1), 3.6);
+  await t.test('going back replays the current sentence, even shortly after it started', () => {
+    near(findSentenceSeekTime(captions, 9.5, -1), 8.6);
+    near(findSentenceSeekTime(captions, 9.2, -1), 8.6);
+  });
+
+  await t.test('going back at the start of a sentence goes to the previous one', () => {
+    near(findSentenceSeekTime(captions, 8.9, -1), 3.6);
     // Right after jumping to a sentence, pressing again keeps going back
     near(findSentenceSeekTime(captions, 3.6, -1), 0.6);
     near(findSentenceSeekTime(captions, 3.59999, -1), 0.6);
   });
 
   await t.test('going back in the first sentence or before captions', () => {
-    near(findSentenceSeekTime(captions, 1.2, -1), 0.6);
+    near(findSentenceSeekTime(captions, 0.8, -1), 0.6);
     assert.equal(findSentenceSeekTime(captions, 0.5, -1), 0);
   });
 
@@ -281,6 +286,7 @@ test('findSentenceSeekTime', async (t) => {
 
   await t.test('honours a custom restart threshold', () => {
     near(findSentenceSeekTime(captions, 12, -1, { restartThreshold: 5 }), 3.6);
+    near(findSentenceSeekTime(captions, 9.5, -1, { restartThreshold: 1.5 }), 3.6);
   });
 
   await t.test('skips sentences starting at the same time when going back', () => {
