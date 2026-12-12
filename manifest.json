@@ -13,6 +13,8 @@
         "*://www.youtube.com/watch?*"
       ],
       "js": [
+        "captions.js",
+        "pip-ui.js",
         "content.js"
       ]
     }

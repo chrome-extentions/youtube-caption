@@ -1,0 +1,286 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  joinCaptionText,
+  findSentenceStarts,
+  mergeCaptionsIntoSentences,
+  binarySearch,
+  captionIndexAt,
+  findSentenceSeekTime,
+  langFromVssId
+} = require('../captions.js');
+
+const chunk = (text, start, dur) => ({ text, start: String(start), dur: String(dur) });
+const texts = sentences => sentences.map(sentence => sentence.text);
+
+test('joinCaptionText', async (t) => {
+  await t.test('joins latin text with a space', () => {
+    assert.equal(joinCaptionText('Hello', 'world'), 'Hello world');
+  });
+
+  await t.test('joins Chinese and Japanese text without a space', () => {
+    assert.equal(joinCaptionText('你好', '世界。'), '你好世界。');
+    assert.equal(joinCaptionText('こんにちは', 'カタカナ'), 'こんにちはカタカナ');
+    assert.equal(joinCaptionText('今日は。', 'OK'), '今日は。OK');
+  });
+
+  await t.test('keeps spaces for Korean, which separates words', () => {
+    assert.equal(joinCaptionText('안녕하세요', '여러분'), '안녕하세요 여러분');
+  });
+
+  await t.test('handles empty sides', () => {
+    assert.equal(joinCaptionText('', 'a'), 'a');
+    assert.equal(joinCaptionText('a', ''), 'a');
+  });
+});
+
+test('findSentenceStarts', async (t) => {
+  await t.test('finds the start of each sentence', () => {
+    assert.deepEqual([...findSentenceStarts('One. Two? Three!')], [5, 10]);
+  });
+
+  await t.test('does not break after abbreviations', () => {
+    assert.deepEqual([...findSentenceStarts('Hello Mr. Smith. How are you?')], [17]);
+    assert.deepEqual([...findSentenceStarts('Ask Dr. Who and Prof. X. Then go.')], [25]);
+  });
+
+  await t.test('does not break on decimals or an ellipsis followed by lowercase', () => {
+    assert.deepEqual([...findSentenceStarts('It costs 3.5 dollars.')], []);
+    assert.deepEqual([...findSentenceStarts('I am fine... thanks')], []);
+  });
+});
+
+test('mergeCaptionsIntoSentences', async (t) => {
+  await t.test('returns an empty list for no captions', () => {
+    assert.deepEqual(mergeCaptionsIntoSentences([]), []);
+    assert.deepEqual(mergeCaptionsIntoSentences([chunk('  ', 0, 1), chunk('\n', 1, 1)]), []);
+  });
+
+  await t.test('merges chunks into one sentence spanning their time range', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('Hello everyone, today', 0.5, 2),
+      chunk('we will talk about\nJavaScript.', 2.5, 2.5),
+      chunk('Is it hard?', 5, 1.5)
+    ]);
+
+    assert.deepEqual(result, [
+      { text: 'Hello everyone, today we will talk about JavaScript.', start: '0.500', dur: '4.500' },
+      { text: 'Is it hard?', start: '5.000', dur: '1.500' }
+    ]);
+  });
+
+  await t.test('splits a chunk that holds the end of one sentence and the start of the next', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('so that part is', 0, 2),
+      chunk('done. Next we', 2, 2.6),
+      chunk('look at tests.', 4.6, 2)
+    ]);
+
+    assert.deepEqual(texts(result), ['so that part is done.', 'Next we look at tests.']);
+    // "Next we" starts 6 of 13 characters into the chunk starting at 2s and lasting 2.6s
+    assert.deepEqual(result.map(({ start, dur }) => [start, dur]), [['0.000', '3.200'], ['3.200', '3.400']]);
+  });
+
+  await t.test('keeps abbreviations, decimals and quotes inside the sentence', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('Mr.', 0, 0.5),
+      chunk('Smith paid 3.5 dollars', 0.5, 2),
+      chunk('and said "thank you."', 2.5, 2),
+      chunk('Then he left.', 4.5, 1)
+    ]);
+
+    assert.deepEqual(texts(result), [
+      'Mr. Smith paid 3.5 dollars and said "thank you."',
+      'Then he left.'
+    ]);
+  });
+
+  await t.test('merges Chinese chunks without spaces and splits at full stops', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('你好', 0, 1),
+      chunk('世界。今天', 1, 1),
+      chunk('天气很好！', 2, 1)
+    ], { lang: 'zh' });
+
+    assert.deepEqual(texts(result), ['你好世界。', '今天天气很好！']);
+  });
+
+  await t.test('starts a new sentence after a long pause even without punctuation', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('first part', 0, 1),
+      chunk('still first', 1.5, 1),
+      chunk('after a pause', 6, 1)
+    ]);
+
+    assert.deepEqual(texts(result), ['first part still first', 'after a pause']);
+  });
+
+  await t.test('caps sentence length for captions without punctuation', () => {
+    const captions = Array.from({ length: 30 }, (_, i) => chunk(`auto generated words ${i}`, i * 2, 2));
+    const result = mergeCaptionsIntoSentences(captions, { maxLength: 80 });
+
+    assert.ok(result.length > 1);
+    result.forEach(sentence => assert.ok(sentence.text.length <= 80, sentence.text));
+    // No text is lost or duplicated
+    assert.equal(result.map(s => s.text).join(' '), captions.map(c => c.text).join(' '));
+  });
+
+  await t.test('keeps a single chunk that is longer than the cap', () => {
+    const long = 'word '.repeat(60).trim();
+    const result = mergeCaptionsIntoSentences([chunk(long, 0, 10), chunk('next', 10, 1)], { maxLength: 50 });
+
+    assert.deepEqual(texts(result), [long, 'next']);
+  });
+
+  await t.test('treats a missing duration as zero', () => {
+    const result = mergeCaptionsIntoSentences([{ text: 'No duration.', start: '3' }]);
+
+    assert.deepEqual(result, [{ text: 'No duration.', start: '3.000', dur: '0.000' }]);
+  });
+
+  await t.test('returns sentences in order without overlapping times', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('One. Two', 0, 2),
+      chunk('three. Four', 2, 2),
+      chunk('five six.', 4, 2)
+    ]);
+
+    assert.deepEqual(texts(result), ['One.', 'Two three.', 'Four five six.']);
+    for (let i = 1; i < result.length; i++) {
+      const previousEnd = parseFloat(result[i - 1].start) + parseFloat(result[i - 1].dur);
+      assert.ok(parseFloat(result[i].start) >= previousEnd - 1e-9);
+    }
+  });
+
+  await t.test('starts a new sentence at speaker changes and drops the ">>" markers', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk(">> We know you're working late", 0, 2),
+      chunk("and you don't like takeouts.", 2, 2),
+      chunk('>> home-cooked definition: made at home,', 4, 2),
+      chunk('not from a restaurant', 6, 2),
+      chunk('>> Nothing like a home-cooked meal, honey.', 8, 2)
+    ]);
+
+    assert.deepEqual(texts(result), [
+      "We know you're working late and you don't like takeouts.",
+      'home-cooked definition: made at home, not from a restaurant',
+      'Nothing like a home-cooked meal, honey.'
+    ]);
+  });
+
+  await t.test('splits at a speaker change in the middle of a chunk', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('Hi there >> hello', 0, 1.7),
+      chunk('back.', 1.7, 1)
+    ]);
+
+    assert.deepEqual(texts(result), ['Hi there', 'hello back.']);
+    // The second part starts right after the marker, 11 of 17 characters into the first chunk
+    assert.equal(result[1].start, '1.100');
+  });
+
+  await t.test('applies a speaker change marker alone in a chunk to the next chunk', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('first speaker talking', 0, 1),
+      chunk('>>', 1, 0.5),
+      chunk('>>> second speaker', 1.5, 1)
+    ]);
+
+    assert.deepEqual(texts(result), ['first speaker talking', 'second speaker']);
+  });
+
+  await t.test('falls back to punctuation rules without Intl.Segmenter', (t) => {
+    const segmenter = Intl.Segmenter;
+    Intl.Segmenter = undefined;
+    t.after(() => { Intl.Segmenter = segmenter; });
+
+    const result = mergeCaptionsIntoSentences([
+      chunk('Hello Mr. Smith.', 0, 2),
+      chunk('Done. Next', 2, 2),
+      chunk('one.', 4, 1)
+    ]);
+
+    assert.deepEqual(texts(result), ['Hello Mr. Smith.', 'Done.', 'Next one.']);
+  });
+});
+
+test('binarySearch', async (t) => {
+  const captions = [{ start: '0.5' }, { start: '2' }, { start: '4' }, { start: '6' }];
+
+  await t.test('returns -1 for no captions or a time before the first one', () => {
+    assert.equal(binarySearch([], 1), -1);
+    assert.equal(binarySearch(captions, 0.2), -1);
+  });
+
+  await t.test('returns the caption starting exactly at the time', () => {
+    assert.equal(binarySearch(captions, 2), 1);
+  });
+
+  await t.test('returns the last caption starting before the time', () => {
+    assert.equal(binarySearch(captions, 3), 1);
+    assert.equal(binarySearch(captions, 5.9), 2);
+  });
+
+  await t.test('returns the last caption after it starts', () => {
+    assert.equal(binarySearch(captions, 7), 3);
+    assert.equal(binarySearch([{ start: '0' }, { start: '2' }], 2.5), 1);
+  });
+});
+
+test('captionIndexAt tolerates a video time just before the caption start', () => {
+  const captions = [{ start: '0' }, { start: '3.2' }];
+  assert.equal(captionIndexAt(captions, 3.19999), 1);
+  assert.equal(captionIndexAt(captions, 3.0), 0);
+});
+
+test('findSentenceSeekTime', async (t) => {
+  const captions = [{ start: '1' }, { start: '4' }, { start: '9' }, { start: '15' }];
+
+  await t.test('returns null without captions', () => {
+    assert.equal(findSentenceSeekTime([], 5, -1), null);
+    assert.equal(findSentenceSeekTime([], 5, 1), null);
+  });
+
+  await t.test('going back replays the current sentence when well into it', () => {
+    assert.equal(findSentenceSeekTime(captions, 12, -1), 9);
+  });
+
+  await t.test('going back near the start of a sentence goes to the previous one', () => {
+    assert.equal(findSentenceSeekTime(captions, 9.5, -1), 4);
+    // Right after seeking to a sentence start, pressing again keeps going back
+    assert.equal(findSentenceSeekTime(captions, 4, -1), 1);
+    assert.equal(findSentenceSeekTime(captions, 3.99999, -1), 1);
+  });
+
+  await t.test('going back in the first sentence or before captions', () => {
+    assert.equal(findSentenceSeekTime(captions, 1.2, -1), 1);
+    assert.equal(findSentenceSeekTime(captions, 0.5, -1), 0);
+  });
+
+  await t.test('honours a custom restart threshold', () => {
+    assert.equal(findSentenceSeekTime(captions, 12, -1, { restartThreshold: 5 }), 4);
+  });
+
+  await t.test('skips sentences starting at the same time when going back', () => {
+    const sameStart = [{ start: '1' }, { start: '4' }, { start: '4' }];
+    assert.equal(findSentenceSeekTime(sameStart, 4, -1), 1);
+  });
+
+  await t.test('going forward goes to the start of the next sentence', () => {
+    assert.equal(findSentenceSeekTime(captions, 0, 1), 1);
+    assert.equal(findSentenceSeekTime(captions, 4, 1), 9);
+    assert.equal(findSentenceSeekTime(captions, 3.99999, 1), 9);
+    assert.equal(findSentenceSeekTime(captions, 10, 1), 15);
+  });
+
+  await t.test('going forward from the last sentence returns null', () => {
+    assert.equal(findSentenceSeekTime(captions, 16, 1), null);
+  });
+});
+
+test('langFromVssId', () => {
+  assert.equal(langFromVssId('.en'), 'en');
+  assert.equal(langFromVssId('a.en'), 'en');
+  assert.equal(langFromVssId('.pt-BR'), 'pt-BR');
+  assert.equal(langFromVssId(undefined), undefined);
+});

@@ -55,7 +55,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     // Content script is missing (extension reloaded, or the watch page was reached via SPA navigation)
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ['content.js']
+      files: ['captions.js', 'pip-ui.js', 'content.js']
     });
     await chrome.tabs.sendMessage(tab.id, { action: 'openPip' });
   }
