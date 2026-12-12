@@ -196,47 +196,53 @@ function binarySearch(captions, targetTime) {
 
 // Small margin for seek precision: the video may report a time slightly before the one it was set to
 const SEEK_EPSILON = 0.05; // seconds
+// Sentence jumps land this long before the caption start, so its first word is heard in full
+// (caption timings, especially interpolated ones, often start slightly late).
+// Captions are also shown this early, so the caption matches the sentence being jumped to.
+const SENTENCE_LEAD = 0.4; // seconds
 // Going back this long after a sentence started replays it instead of going to the previous one
 const RESTART_THRESHOLD = 1.5; // seconds
 
 // Index of the caption shown at currentTime, tolerant of seek precision
-function captionIndexAt(captions, currentTime) {
-  return binarySearch(captions, currentTime + SEEK_EPSILON);
+function captionIndexAt(captions, currentTime, options = {}) {
+  const { lead = SENTENCE_LEAD } = options;
+  return binarySearch(captions, currentTime + lead + SEEK_EPSILON);
 }
 
 // Time to seek to for the previous (direction < 0) or next (direction > 0) sentence, or null if there is none.
 // Going back replays the current sentence from its start, unless it started less than
 // restartThreshold seconds ago, in which case it goes to the start of the previous sentence.
+// Sentence starts are moved lead seconds earlier.
 function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
-  const { restartThreshold = RESTART_THRESHOLD } = options;
+  const { restartThreshold = RESTART_THRESHOLD, lead = SENTENCE_LEAD } = options;
   if (!captions.length) {
     return null;
   }
 
   const startOf = i => parseFloat(captions[i].start) || 0;
-  const index = captionIndexAt(captions, currentTime);
+  const seekTimeOf = i => Math.max(0, startOf(i) - lead);
+  const index = captionIndexAt(captions, currentTime, { lead });
 
   if (direction < 0) {
     if (index < 0) {
       return 0;
     }
-    const currentStart = startOf(index);
-    if (currentTime - currentStart > restartThreshold) {
-      return currentStart;
+    if (currentTime - seekTimeOf(index) > restartThreshold) {
+      return seekTimeOf(index);
     }
     // Skip sentences starting at (almost) the same time, which would not move the video
     let previous = index - 1;
-    while (previous >= 0 && startOf(previous) > currentStart - SEEK_EPSILON) {
+    while (previous >= 0 && startOf(previous) > startOf(index) - SEEK_EPSILON) {
       previous--;
     }
-    return previous >= 0 ? startOf(previous) : currentStart;
+    return seekTimeOf(previous >= 0 ? previous : index);
   }
 
   let next = index + 1;
-  while (next < captions.length && startOf(next) <= currentTime + SEEK_EPSILON) {
+  while (next < captions.length && startOf(next) <= currentTime + lead + SEEK_EPSILON) {
     next++;
   }
-  return next < captions.length ? startOf(next) : null;
+  return next < captions.length ? seekTimeOf(next) : null;
 }
 
 // Caption language code from a YouTube vssId, e.g. ".en" or "a.en" (auto-generated) -> "en"

@@ -227,50 +227,73 @@ test('binarySearch', async (t) => {
   });
 });
 
-test('captionIndexAt tolerates a video time just before the caption start', () => {
+test('captionIndexAt', async (t) => {
   const captions = [{ start: '0' }, { start: '3.2' }];
-  assert.equal(captionIndexAt(captions, 3.19999), 1);
-  assert.equal(captionIndexAt(captions, 3.0), 0);
+
+  await t.test('tolerates a video time just before the caption start', () => {
+    assert.equal(captionIndexAt(captions, 3.19999, { lead: 0 }), 1);
+    assert.equal(captionIndexAt(captions, 3.0, { lead: 0 }), 0);
+  });
+
+  await t.test('shows a caption from the lead time before it starts', () => {
+    assert.equal(captionIndexAt(captions, 2.8), 1);
+    assert.equal(captionIndexAt(captions, 2.5), 0);
+  });
 });
 
 test('findSentenceSeekTime', async (t) => {
   const captions = [{ start: '1' }, { start: '4' }, { start: '9' }, { start: '15' }];
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
 
   await t.test('returns null without captions', () => {
     assert.equal(findSentenceSeekTime([], 5, -1), null);
     assert.equal(findSentenceSeekTime([], 5, 1), null);
   });
 
-  await t.test('going back replays the current sentence when well into it', () => {
-    assert.equal(findSentenceSeekTime(captions, 12, -1), 9);
+  await t.test('lands the lead time before the sentence start', () => {
+    near(findSentenceSeekTime(captions, 12, -1), 8.6);
+    near(findSentenceSeekTime(captions, 4.5, 1), 8.6);
+  });
+
+  await t.test('lands exactly on the sentence start without a lead', () => {
+    const options = { lead: 0 };
+    assert.equal(findSentenceSeekTime(captions, 12, -1, options), 9);
+    assert.equal(findSentenceSeekTime(captions, 9.5, -1, options), 4);
+    assert.equal(findSentenceSeekTime(captions, 4, -1, options), 1);
+    assert.equal(findSentenceSeekTime(captions, 4, 1, options), 9);
   });
 
   await t.test('going back near the start of a sentence goes to the previous one', () => {
-    assert.equal(findSentenceSeekTime(captions, 9.5, -1), 4);
-    // Right after seeking to a sentence start, pressing again keeps going back
-    assert.equal(findSentenceSeekTime(captions, 4, -1), 1);
-    assert.equal(findSentenceSeekTime(captions, 3.99999, -1), 1);
+    near(findSentenceSeekTime(captions, 9.5, -1), 3.6);
+    // Right after jumping to a sentence, pressing again keeps going back
+    near(findSentenceSeekTime(captions, 3.6, -1), 0.6);
+    near(findSentenceSeekTime(captions, 3.59999, -1), 0.6);
   });
 
   await t.test('going back in the first sentence or before captions', () => {
-    assert.equal(findSentenceSeekTime(captions, 1.2, -1), 1);
+    near(findSentenceSeekTime(captions, 1.2, -1), 0.6);
     assert.equal(findSentenceSeekTime(captions, 0.5, -1), 0);
   });
 
+  await t.test('never seeks before the start of the video', () => {
+    assert.equal(findSentenceSeekTime([{ start: '0.2' }, { start: '5' }], 3, -1), 0);
+  });
+
   await t.test('honours a custom restart threshold', () => {
-    assert.equal(findSentenceSeekTime(captions, 12, -1, { restartThreshold: 5 }), 4);
+    near(findSentenceSeekTime(captions, 12, -1, { restartThreshold: 5 }), 3.6);
   });
 
   await t.test('skips sentences starting at the same time when going back', () => {
     const sameStart = [{ start: '1' }, { start: '4' }, { start: '4' }];
-    assert.equal(findSentenceSeekTime(sameStart, 4, -1), 1);
+    near(findSentenceSeekTime(sameStart, 3.6, -1), 0.6);
   });
 
-  await t.test('going forward goes to the start of the next sentence', () => {
-    assert.equal(findSentenceSeekTime(captions, 0, 1), 1);
-    assert.equal(findSentenceSeekTime(captions, 4, 1), 9);
-    assert.equal(findSentenceSeekTime(captions, 3.99999, 1), 9);
-    assert.equal(findSentenceSeekTime(captions, 10, 1), 15);
+  await t.test('going forward goes to the next sentence', () => {
+    near(findSentenceSeekTime(captions, 0, 1), 0.6);
+    // Right after jumping to a sentence, pressing again moves on
+    near(findSentenceSeekTime(captions, 3.6, 1), 8.6);
+    near(findSentenceSeekTime(captions, 3.59999, 1), 8.6);
+    near(findSentenceSeekTime(captions, 10, 1), 14.6);
   });
 
   await t.test('going forward from the last sentence returns null', () => {
