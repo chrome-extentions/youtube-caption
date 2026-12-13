@@ -17,6 +17,9 @@ let poToken = '';
 let captionsLoadToken = null;
 let captionsLoadId = 0;
 let poTokenWaiters = [];
+// Index in captionsJson of the sentence played in a loop, or -1 when looping is off
+let loopSentenceIndex = -1;
+let loopTimer = 0;
 
 // Toggling subtitles makes the player request captions, which lets background.js catch its PO token
 function toggleSubtitles() {
@@ -91,7 +94,8 @@ async function updatePopup(captions) {
   }
 
   const currentTime = video.currentTime;
-  const closestIndex = captionIndexAt(captions, currentTime);
+  // Keep showing the looped sentence, also in the moment before it jumps back
+  const closestIndex = loopSentenceIndex >= 0 ? loopSentenceIndex : captionIndexAt(captions, currentTime);
   if (closestIndex === currentCaptionIndex) {
     return;
   }
@@ -114,8 +118,16 @@ async function updatePopup(captions) {
   }
 }
 
+// Seek from the PiP controls. While looping, the sentence at the new time is looped instead.
+function seekTo(time) {
+  if (loopSentenceIndex >= 0) {
+    setSentenceLoop(Math.max(0, captionIndexAt(captionsJson, time)));
+  }
+  video.currentTime = time;
+}
+
 function seekBy(seconds) {
-  video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + seconds));
+  seekTo(Math.min(video.duration, Math.max(0, video.currentTime + seconds)));
 }
 
 // Jump to the start of the previous (direction < 0) or next (direction > 0) sentence,
@@ -125,13 +137,77 @@ function seekSentence(direction) {
     seekBy(direction * 5);
     return;
   }
-  const time = findSentenceSeekTime(captionsJson, video.currentTime, direction);
+  // While looping, move from the looped sentence, even when playback is already near the next one
+  const options = loopSentenceIndex >= 0 ? { index: loopSentenceIndex } : {};
+  const time = findSentenceSeekTime(captionsJson, video.currentTime, direction, options);
   if (time !== null) {
-    video.currentTime = time;
+    seekTo(time);
+  }
+}
+
+// Loop sentence index of captionsJson, or turn looping off with -1
+function setSentenceLoop(index) {
+  clearTimeout(loopTimer);
+  const changed = index !== loopSentenceIndex;
+  loopSentenceIndex = captionsJson[index] ? index : -1;
+  renderLoopState(loopSentenceIndex >= 0);
+  if (changed) {
+    currentCaptionIndex = -1;
+    updatePopup(captionsJson);
+  }
+}
+
+function toggleSentenceLoop() {
+  if (loopSentenceIndex >= 0) {
+    setSentenceLoop(-1);
+    showToast('Loop off');
+    return;
+  }
+  const index = captionIndexAt(captionsJson, video.currentTime);
+  if (index < 0) {
+    showToast('No sentence to loop');
+    return;
+  }
+  setSentenceLoop(index);
+  showToast('Looping sentence');
+}
+
+// Jump back to the start of the looped sentence once playback reaches its end.
+// timeupdate only fires a few times a second, so the jump near the end is timed precisely with a timer.
+function checkSentenceLoop() {
+  clearTimeout(loopTimer);
+  if (loopSentenceIndex < 0) {
+    return;
+  }
+  const time = video.currentTime;
+  const start = sentenceStartTime(captionsJson, loopSentenceIndex);
+  const end = Math.min(sentenceEndTime(captionsJson, loopSentenceIndex), video.duration || Infinity);
+  const overshoot = 1; // seconds playback may run past the end before a check happens
+
+  if (time < start - SEEK_EPSILON || time > end + overshoot) {
+    // Seeked away (e.g. with YouTube's own controls): loop the sentence there instead
+    const index = captionIndexAt(captionsJson, time);
+    setSentenceLoop(index);
+    if (index < 0) {
+      showToast('Loop off');
+    }
+    return;
+  }
+  if (time >= end - SEEK_EPSILON) {
+    video.currentTime = start;
+    if (video.ended) {
+      video.play();
+    }
+    return;
+  }
+  const remaining = (end - time) / (video.playbackRate || 1);
+  if (!video.paused && remaining < 0.5) {
+    loopTimer = setTimeout(checkSentenceLoop, remaining * 1000);
   }
 }
 
 async function updateTimeListener() {
+  checkSentenceLoop();
   await updatePopup(captionsJson);
 }
 
@@ -234,6 +310,7 @@ async function loadCaptionJson(youtubeUrl, { fresh = false } = {}) {
     captionsJson = captions;
     captionsTrackVssId = defaultCaption?.vssId || '';
     currentCaptionIndex = -1;
+    setSentenceLoop(-1);
     console.log(`Caption JSON loaded: ${captions.length} sentences.`);
   } catch (error) {
     console.error('Error loading captions:', error);
@@ -309,6 +386,7 @@ async function togglePictureInPicture() {
         window.documentPictureInPicture.window.close();
       }
       // Reset Pip window state
+      setSentenceLoop(-1);
       pipWindowState.window = null;
       pipWindowState.windowId = 0;
       pipWindowState.tabId = 0;
@@ -372,6 +450,7 @@ document.addEventListener('yt-page-data-updated', async () => {
   currentCaptionIndex = -1;
   captionsData = [];
   captionsJson = [];
+  setSentenceLoop(-1);
   translationCache.clear();
   captionsLoadToken = null;
   captionsLoading = loadCaptionJson(window.location.href, { fresh: true });

@@ -250,6 +250,8 @@ const SENTENCE_LEAD = 0.4; // seconds
 // Going back replays the current sentence, unless the video is still within this long of its jump point
 // (e.g. right after a jump), where it goes to the previous sentence so repeated presses keep going back
 const RESTART_THRESHOLD = 0.5; // seconds
+// A looped sentence keeps playing this long after its caption ends, so its last word is not cut off
+const LOOP_TAIL = 0.25; // seconds
 
 // Index of the caption shown at currentTime, tolerant of seek precision
 function captionIndexAt(captions, currentTime, options = {}) {
@@ -260,7 +262,8 @@ function captionIndexAt(captions, currentTime, options = {}) {
 // Time to seek to for the previous (direction < 0) or next (direction > 0) sentence, or null if there is none.
 // Going back replays the current sentence from its start, unless the video is within restartThreshold
 // seconds of that point (already at the start), in which case it goes to the previous sentence.
-// Sentence starts are moved lead seconds earlier.
+// Sentence starts are moved lead seconds earlier. options.index sets the current sentence
+// (e.g. one played in a loop) instead of the one at currentTime.
 function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
   const { restartThreshold = RESTART_THRESHOLD, lead = SENTENCE_LEAD } = options;
   if (!captions.length) {
@@ -269,7 +272,7 @@ function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
 
   const startOf = i => parseFloat(captions[i].start) || 0;
   const seekTimeOf = i => Math.max(0, startOf(i) - lead);
-  const index = captionIndexAt(captions, currentTime, { lead });
+  const index = options.index ?? captionIndexAt(captions, currentTime, { lead });
 
   if (direction < 0) {
     if (index < 0) {
@@ -286,11 +289,36 @@ function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
     return seekTimeOf(previous >= 0 ? previous : index);
   }
 
+  // Skip sentences starting before the current point, which would not move forward
+  const from = options.index === undefined ? currentTime + lead : startOf(index);
   let next = index + 1;
-  while (next < captions.length && startOf(next) <= currentTime + lead + SEEK_EPSILON) {
+  while (next < captions.length && startOf(next) <= from + SEEK_EPSILON) {
     next++;
   }
   return next < captions.length ? seekTimeOf(next) : null;
+}
+
+// Time to seek to for replaying sentence index: its start, lead seconds earlier
+function sentenceStartTime(captions, index, options = {}) {
+  const { lead = SENTENCE_LEAD } = options;
+  return Math.max(0, (parseFloat(captions[index].start) || 0) - lead);
+}
+
+// Time sentence index ends, for looping it: the end of its caption plus tail seconds,
+// but never past the start of the next sentence. Infinity when it has no duration and is the last one.
+function sentenceEndTime(captions, index, options = {}) {
+  const { tail = LOOP_TAIL } = options;
+  const startOf = i => parseFloat(captions[i].start) || 0;
+  const start = startOf(index);
+  const duration = parseFloat(captions[index].dur);
+  let end = duration > 0 ? start + duration + tail : Infinity;
+  for (let next = index + 1; next < captions.length; next++) {
+    if (startOf(next) > start + SEEK_EPSILON) {
+      end = Math.min(end, startOf(next));
+      break;
+    }
+  }
+  return end;
 }
 
 // Caption language code from a YouTube vssId, e.g. ".en" or "a.en" (auto-generated) -> "en"
@@ -307,6 +335,8 @@ if (typeof module !== 'undefined' && module.exports) {
     binarySearch,
     captionIndexAt,
     findSentenceSeekTime,
+    sentenceStartTime,
+    sentenceEndTime,
     langFromVssId
   };
 }

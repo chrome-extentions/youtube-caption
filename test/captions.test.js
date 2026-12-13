@@ -8,6 +8,8 @@ const {
   binarySearch,
   captionIndexAt,
   findSentenceSeekTime,
+  sentenceStartTime,
+  sentenceEndTime,
   langFromVssId
 } = require('../captions.js');
 
@@ -384,6 +386,54 @@ test('findSentenceSeekTime', async (t) => {
 
   await t.test('going forward from the last sentence returns null', () => {
     assert.equal(findSentenceSeekTime(captions, 16, 1), null);
+  });
+
+  await t.test('moves from a given sentence, e.g. one played in a loop', () => {
+    // At 8.8 the sentence at 9 is already shown, but sentence 1 (at 4) is the current one
+    near(findSentenceSeekTime(captions, 8.8, 1, { index: 1 }), 8.6);
+    near(findSentenceSeekTime(captions, 8.8, -1, { index: 1 }), 3.6);
+    near(findSentenceSeekTime(captions, 3.6, -1, { index: 1 }), 0.6);
+    assert.equal(findSentenceSeekTime(captions, 15.5, 1, { index: 3 }), null);
+  });
+});
+
+test('sentenceStartTime', async (t) => {
+  const captions = [chunk('A.', 0.2, 1), chunk('B.', 3, 1)];
+
+  await t.test('starts lead seconds before the sentence', () => {
+    assert.equal(sentenceStartTime(captions, 1), 2.6);
+    assert.equal(sentenceStartTime(captions, 1, { lead: 1 }), 2);
+  });
+
+  await t.test('never goes before the video start', () => {
+    assert.equal(sentenceStartTime(captions, 0), 0);
+  });
+});
+
+test('sentenceEndTime', async (t) => {
+  await t.test('ends a short tail after the caption when there is a pause', () => {
+    const captions = [chunk('A.', 1, 2), chunk('B.', 5, 1)];
+    assert.equal(sentenceEndTime(captions, 0), 3.25);
+    assert.equal(sentenceEndTime(captions, 0, { tail: 0 }), 3);
+  });
+
+  await t.test('never runs into the next sentence', () => {
+    const captions = [chunk('A.', 1, 2), chunk('B.', 3.1, 1)];
+    assert.equal(sentenceEndTime(captions, 0), 3.1);
+  });
+
+  await t.test('skips sentences starting at the same time', () => {
+    const captions = [chunk('A.', 1, 2), chunk('B.', 1, 1), chunk('C.', 3.1, 1)];
+    assert.equal(sentenceEndTime(captions, 0), 3.1);
+  });
+
+  await t.test('last sentence ends after its own caption', () => {
+    assert.equal(sentenceEndTime([chunk('A.', 1, 2)], 0), 3.25);
+  });
+
+  await t.test('is open-ended without a duration', () => {
+    assert.equal(sentenceEndTime([chunk('A.', 1, 0)], 0), Infinity);
+    assert.equal(sentenceEndTime([chunk('A.', 1, 0), chunk('B.', 4, 1)], 0), 4);
   });
 });
 

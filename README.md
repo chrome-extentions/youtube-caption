@@ -7,7 +7,8 @@ A Chrome extension that shows YouTube captions, with a translation underneath, i
 - **Bilingual captions**: the original caption and its translation, one full sentence at a time.
 - **Whole sentences**: caption fragments are merged into complete sentences before they are translated, so translations keep their context. Abbreviations like "Mr." or "e.g.", decimal numbers, Chinese and Japanese text, and speaker changes (`>>`) are handled.
 - **Sentence navigation**: go back to the start of the sentence or jump to the next one, instead of skipping a fixed 5 seconds.
-- **Floating player controls**: play/pause, previous/next sentence, back/forward 5 seconds, and a seek bar.
+- **Floating player controls**: play/pause, previous/next sentence, back/forward 5 seconds, sentence loop, and a seek bar.
+- **Loop a sentence**: press `R` or the loop button to replay the current sentence over and over, for shadowing or hard-to-hear parts. Jumping to another sentence keeps looping, now that sentence.
 - **Copy a sentence**: press `C` to copy the sentence on screen, for example to save it to your notes or flashcards.
 - **Settings with live preview**: caption track, translation language, color, font size, and show/hide for each line. Settings are saved with your Chrome profile.
 - **Follows YouTube navigation**: captions reload when you open another video in the same tab.
@@ -40,6 +41,7 @@ Click the caption window first so it has focus.
 | `←` | Replay the current sentence from its start. Press again right away to go to the previous sentence |
 | `→` | Next sentence |
 | `Shift` + `←` / `→` | Back / forward 5 seconds |
+| `R` | Loop the current sentence on / off |
 | `C` | Copy the current sentence to the clipboard |
 | `Esc` | Close settings |
 
