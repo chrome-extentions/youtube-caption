@@ -312,6 +312,11 @@ async function loadCaptionJson(youtubeUrl, { fresh = false } = {}) {
     currentCaptionIndex = -1;
     setSentenceLoop(-1);
     console.log(`Caption JSON loaded: ${captions.length} sentences.`);
+    // Captions may arrive after the PiP window already showed "No captions found" (e.g. a reload with a new PO token)
+    if (captions.length) {
+      showCaptionsLoadResult();
+      updateTimeListener();
+    }
   } catch (error) {
     console.error('Error loading captions:', error);
   }
@@ -319,6 +324,15 @@ async function loadCaptionJson(youtubeUrl, { fresh = false } = {}) {
 
 // load caption json
 let captionsLoading = loadCaptionJson(window.location.href);
+
+// Wait for the latest caption load, also one started while waiting (a superseded load sets no captions)
+async function waitForCaptions() {
+  let loading;
+  do {
+    loading = captionsLoading;
+    await loading;
+  } while (loading !== captionsLoading);
+}
 
 async function getStoredUrl() {
   try {
@@ -398,11 +412,11 @@ async function togglePictureInPicture() {
 
     // Captions may still be loading (e.g. content script was just injected)
     setCaptionStatus('Loading captions…', { loading: true });
-    await captionsLoading;
+    await waitForCaptions();
     if (!captionsJson.length) {
       // Probably loaded without a valid PO token, try again with a fresh one
       captionsLoading = loadCaptionJson(window.location.href, { fresh: true });
-      await captionsLoading;
+      await waitForCaptions();
     }
     showCaptionsLoadResult();
     updateTimeListener();
@@ -454,6 +468,6 @@ document.addEventListener('yt-page-data-updated', async () => {
   translationCache.clear();
   captionsLoadToken = null;
   captionsLoading = loadCaptionJson(window.location.href, { fresh: true });
-  await captionsLoading;
+  await waitForCaptions();
   showCaptionsLoadResult();
 });
