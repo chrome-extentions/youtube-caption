@@ -68,8 +68,11 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.webRequest.onSendHeaders.addListener(
   function(details) {
     if (details.url.includes("timedtext") && details.url.includes("pot=")) {
-      const poToken = new URL(details.url).searchParams.get("pot");
-      chrome.tabs.sendMessage(details.tabId, { type: "POT_FOUND", poToken }).catch(() => {
+      const url = new URL(details.url);
+      // A PO token only works for the video it was issued for (an ad's token gets empty captions)
+      const poToken = url.searchParams.get("pot");
+      const videoId = url.searchParams.get("v");
+      chrome.tabs.sendMessage(details.tabId, { type: "POT_FOUND", poToken, videoId }).catch(() => {
         // No content script in this tab yet
       });
     }

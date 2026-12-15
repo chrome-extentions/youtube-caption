@@ -68,9 +68,26 @@ const pipStyles = `
   }
   .captions p { margin: 0; line-height: 1.35; text-wrap: balance; overflow-wrap: anywhere; }
   #source-caption { font-weight: 600; }
+  /* Words highlighted as they are spoken */
+  .word { border-radius: 4px; transition: opacity 0.12s, background-color 0.12s, box-shadow 0.12s; }
+  .word.upcoming { opacity: 0.55; }
+  .word.active { background: rgba(255, 78, 69, 0.32); box-shadow: 0 0 0 2px rgba(255, 78, 69, 0.32); }
   #source-caption:empty, #translate-caption:empty { display: none; }
   #status { color: var(--muted); font-size: 13px; }
   #status:empty { display: none; }
+  .retry-btn {
+    margin-left: 8px;
+    padding: 2px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--field);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .retry-btn:hover { background: #2f2f37; }
+  .retry-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #status.loading::before {
     content: "";
     display: inline-block;
@@ -361,24 +378,83 @@ function updateTimeDisplay() {
   progressFill.style.width = duration ? `${Math.min(100, video.currentTime / duration * 100)}%` : '0';
 }
 
-function updateCaption(caption, translateCaption) {
+// Words of the source caption shown, with their elements, for highlighting the one spoken
+const shownWords = { words: [], elements: [], index: null };
+
+// Show the source caption with each word in its own element (words: ranges of caption with start times)
+function renderSourceCaption(element, caption, words = []) {
+  const doc = element.ownerDocument;
+  const nodes = [];
+  const elements = [];
+  let position = 0;
+  words.forEach(word => {
+    if (word.from > position) {
+      nodes.push(doc.createTextNode(caption.slice(position, word.from)));
+    }
+    const span = doc.createElement('span');
+    span.className = 'word';
+    span.textContent = caption.slice(word.from, word.to);
+    nodes.push(span);
+    elements.push(span);
+    position = word.to;
+  });
+  if (position < caption.length) {
+    nodes.push(doc.createTextNode(caption.slice(position)));
+  }
+  element.replaceChildren(...nodes);
+  shownWords.words = words;
+  shownWords.elements = elements;
+  shownWords.index = null;
+  highlightSpokenWord();
+}
+
+// Highlight the word of the source caption spoken now: earlier words are spoken, later ones upcoming
+function highlightSpokenWord() {
+  const { words, elements } = shownWords;
+  if (!elements.length) {
+    return;
+  }
+  const index = wordIndexAt(words, video.currentTime);
+  if (index === shownWords.index) {
+    return;
+  }
+  shownWords.index = index;
+  elements.forEach((element, i) => {
+    element.classList.toggle('active', i === index);
+    element.classList.toggle('upcoming', i > index);
+  });
+}
+
+function updateCaption(caption, translateCaption, words = []) {
   const sourceCaptionElement = pipElement('source-caption');
   const translateCaptionElement = pipElement('translate-caption');
   if (!sourceCaptionElement || !translateCaptionElement) {
     return;
   }
-  sourceCaptionElement.innerText = caption;
+  renderSourceCaption(sourceCaptionElement, caption, words);
   translateCaptionElement.innerText = translateCaption;
   pipElement('preview-source').innerText = caption || CAPTION_KINDS.source.sample;
   pipElement('preview-translate').innerText = translateCaption || CAPTION_KINDS.translate.sample;
 }
 
 // Message shown in place of captions, e.g. while loading. Empty to hide it.
-function setCaptionStatus(text, { loading = false } = {}) {
+// With retry, a Retry button after the message calls it.
+function setCaptionStatus(text, { loading = false, retry = null } = {}) {
   const status = pipElement('status');
-  if (status) {
-    status.textContent = text;
-    status.classList.toggle('loading', loading && !!text);
+  if (!status) {
+    return;
+  }
+  status.textContent = text;
+  status.classList.toggle('loading', loading && !!text);
+  if (retry && text) {
+    const button = status.ownerDocument.createElement('button');
+    button.type = 'button';
+    button.className = 'retry-btn';
+    button.textContent = 'Retry';
+    // Keep keyboard focus on the window, for shortcuts
+    button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('click', retry, { once: true });
+    status.append(' ', button);
   }
 }
 
@@ -448,7 +524,7 @@ async function copyCurrentSentence() {
 
 function showCaptionsLoadResult() {
   populateSourceLangs();
-  setCaptionStatus(captionsJson.length ? '' : 'No captions found for this video.');
+  setCaptionStatus(captionsJson.length ? '' : 'No captions found for this video.', { retry: retryCaptions });
 }
 
 async function createContent(pipWindow) {
@@ -486,6 +562,17 @@ async function createContent(pipWindow) {
   $('next5sButton').addEventListener('click', () => seekBy(5));
   $('loopButton').addEventListener('click', toggleSentenceLoop);
   renderLoopState(loopSentenceIndex >= 0);
+
+  // Follow the spoken word every frame: timeupdate only fires a few times a second. The Pip window's
+  // own frames keep running while the YouTube tab is in the background.
+  const followSpokenWord = () => {
+    if (listeners.signal.aborted) {
+      return;
+    }
+    highlightSpokenWord();
+    pipWindow.requestAnimationFrame(followSpokenWord);
+  };
+  pipWindow.requestAnimationFrame(followSpokenWord);
 
   $('progress').addEventListener('click', event => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -581,8 +668,13 @@ async function createContent(pipWindow) {
     }
     captionsTrackVssId = selectedCaption.vssId;
     setCaptionStatus('Loading captions…', { loading: true });
-    captionsJson = await getCaptionJson(selectedCaption.baseUrl, langFromVssId(selectedCaption.vssId));
-    setCaptionStatus(captionsJson.length ? '' : 'No captions found for this language.');
+    try {
+      captionsJson = await getCaptionJson(selectedCaption.baseUrl, langFromVssId(selectedCaption.vssId));
+    } catch (error) {
+      console.error('Error loading captions for this language:', error);
+      captionsJson = [];
+    }
+    setCaptionStatus(captionsJson.length ? '' : 'No captions found for this language.', { retry: retryCaptions });
     // Show the caption at the current time again from the new track
     currentCaptionIndex = -1;
     updateTimeListener();

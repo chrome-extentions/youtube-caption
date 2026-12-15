@@ -7,14 +7,19 @@ const {
   mergeCaptionsIntoSentences,
   binarySearch,
   captionIndexAt,
+  nextCaptionChangeTime,
   findSentenceSeekTime,
   sentenceStartTime,
   sentenceEndTime,
+  wordIndexAt,
   langFromVssId
 } = require('../captions.js');
 
 const chunk = (text, start, dur) => ({ text, start: String(start), dur: String(dur) });
 const texts = sentences => sentences.map(sentence => sentence.text);
+const withoutWords = sentences => sentences.map(({ words, ...sentence }) => sentence);
+// Each word of a sentence with its start time
+const wordTimes = sentence => sentence.words.map(word => [sentence.text.slice(word.from, word.to), word.start]);
 
 test('joinCaptionText', async (t) => {
   await t.test('joins latin text with a space', () => {
@@ -66,7 +71,7 @@ test('mergeCaptionsIntoSentences', async (t) => {
       chunk('Is it hard?', 5, 1.5)
     ]);
 
-    assert.deepEqual(result, [
+    assert.deepEqual(withoutWords(result), [
       { text: 'Hello everyone, today we will talk about JavaScript.', start: '0.500', dur: '4.500' },
       { text: 'Is it hard?', start: '5.000', dur: '1.500' }
     ]);
@@ -138,7 +143,7 @@ test('mergeCaptionsIntoSentences', async (t) => {
   await t.test('treats a missing duration as zero', () => {
     const result = mergeCaptionsIntoSentences([{ text: 'No duration.', start: '3' }]);
 
-    assert.deepEqual(result, [{ text: 'No duration.', start: '3.000', dur: '0.000' }]);
+    assert.deepEqual(withoutWords(result), [{ text: 'No duration.', start: '3.000', dur: '0.000' }]);
   });
 
   await t.test('returns sentences in order without overlapping times', () => {
@@ -178,8 +183,76 @@ test('mergeCaptionsIntoSentences', async (t) => {
     ]);
 
     assert.deepEqual(texts(result), ['Hi there', 'hello back.']);
-    // The second part starts right after the marker, 11 of 17 characters into the first chunk
-    assert.equal(result[1].start, '1.100');
+    // The marker takes no time: the second part starts 9 of the 14 spoken characters ("Hi there hello") in
+    assert.equal(result[1].start, '1.093');
+  });
+
+  await t.test('a part after a speaker change marker starts with the chunk, e.g. a timed word', () => {
+    // Auto-generated captions: ">> Yes," is the first timed word of a new speaker
+    const result = mergeCaptionsIntoSentences([
+      chunk('live alone.', 46.56, 1.64),
+      chunk('>> Yes,', 48.2, 1.12),
+      chunk('and?', 49.32, 1.32)
+    ]);
+
+    assert.deepEqual(texts(result), ['live alone.', 'Yes, and?']);
+    assert.equal(result[1].start, '48.200');
+    assert.equal(result[0].dur, '1.640');
+  });
+
+  await t.test('marks sentences whose start was interpolated inside a caption', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('First one. Second', 0, 2),
+      chunk('one. Third one.', 2, 2),
+      chunk('Hi there >> hello.', 4, 1.8)
+    ]);
+
+    assert.deepEqual(texts(result), ['First one.', 'Second one.', 'Third one.', 'Hi there', 'hello.']);
+    assert.deepEqual(result.map(sentence => Boolean(sentence.estimatedStart)), [false, true, true, false, true]);
+  });
+
+  await t.test('does not mark sentences starting with a caption', () => {
+    const result = mergeCaptionsIntoSentences([chunk('>> One.', 0, 1), chunk('Two.', 1, 1)]);
+    assert.ok(result.every(sentence => !sentence.estimatedStart));
+  });
+
+  await t.test('gives each word its own time from word-timed captions', () => {
+    const result = mergeCaptionsIntoSentences(parseJson3Captions({
+      events: [{
+        tStartMs: 1000,
+        dDurationMs: 3000,
+        segs: [{ utf8: '>> Hello' }, { utf8: ' world.', tOffsetMs: 400 }, { utf8: ' Next', tOffsetMs: 1500 }, { utf8: ' one.', tOffsetMs: 1800 }]
+      }]
+    }));
+
+    assert.deepEqual(result.map(wordTimes), [
+      [['Hello', 1], ['world.', 1.4]],
+      [['Next', 2.5], ['one.', 2.8]]
+    ]);
+  });
+
+  await t.test('interpolates word times inside captions without word times', () => {
+    const result = mergeCaptionsIntoSentences([
+      chunk('one two', 0, 1.4),
+      chunk('three. Four five.', 1.4, 1.7)
+    ]);
+
+    assert.deepEqual(result.map(wordTimes), [
+      [['one', 0], ['two', 0.8], ['three.', 1.4]],
+      [['Four', 2.1], ['five.', 2.6]]
+    ]);
+  });
+
+  await t.test('word ranges cover the sentence text in Chinese and Japanese', () => {
+    const result = mergeCaptionsIntoSentences([chunk('你好', 0, 1), chunk('世界。', 1, 1)], { lang: 'zh' });
+    assert.deepEqual(result.map(wordTimes), [[['你好', 0], ['世界。', 1]]]);
+  });
+
+  await t.test('interpolates around a speaker change without a space in Chinese and Japanese', () => {
+    const result = mergeCaptionsIntoSentences([chunk('你好>>世界', 0, 1)], { lang: 'zh' });
+    assert.deepEqual(texts(result), ['你好', '世界']);
+    // "你好世界": the second part starts 2 of 4 characters in
+    assert.equal(result[1].start, '0.500');
   });
 
   await t.test('applies a speaker change marker alone in a chunk to the next chunk', () => {
@@ -318,8 +391,33 @@ test('captionIndexAt', async (t) => {
   });
 
   await t.test('shows a caption from the lead time before it starts', () => {
-    assert.equal(captionIndexAt(captions, 2.8), 1);
-    assert.equal(captionIndexAt(captions, 2.5), 0);
+    assert.equal(captionIndexAt(captions, 3.05), 1);
+    assert.equal(captionIndexAt(captions, 2.9), 0);
+  });
+
+  await t.test('shows a caption with an interpolated start earlier', () => {
+    const estimated = [{ start: '0' }, { start: '3.2', estimatedStart: true }];
+    assert.equal(captionIndexAt(estimated, 2.8), 1);
+    assert.equal(captionIndexAt(estimated, 2.7), 0);
+  });
+});
+
+test('nextCaptionChangeTime', async (t) => {
+  const captions = [{ start: '0' }, { start: '3.2' }, { start: '5', estimatedStart: true }];
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+
+  await t.test('returns when the next caption is shown', () => {
+    near(nextCaptionChangeTime(captions, 1), 3.0);
+    near(nextCaptionChangeTime(captions, 3.1), 4.55);
+  });
+
+  await t.test('returns null after the last caption is shown', () => {
+    assert.equal(nextCaptionChangeTime(captions, 4.6), null);
+  });
+
+  await t.test('makes captionIndexAt move to the next caption', () => {
+    const time = nextCaptionChangeTime(captions, 1);
+    assert.equal(captionIndexAt(captions, time + 1e-6), 1);
   });
 });
 
@@ -333,55 +431,70 @@ test('findSentenceSeekTime', async (t) => {
   });
 
   await t.test('lands the lead time before the sentence start', () => {
-    near(findSentenceSeekTime(captions, 12, -1), 8.6);
-    near(findSentenceSeekTime(captions, 4.5, 1), 8.6);
+    near(findSentenceSeekTime(captions, 12, -1), 8.85);
+    near(findSentenceSeekTime(captions, 4.5, 1), 8.85);
+  });
+
+  await t.test('lands earlier for a sentence with an interpolated start', () => {
+    const estimated = [{ start: '1' }, { start: '4', estimatedStart: true }];
+    near(findSentenceSeekTime(estimated, 2, 1), 3.6);
+    near(findSentenceSeekTime(estimated, 6, -1), 3.6);
   });
 
   await t.test('lands exactly on the sentence start without a lead', () => {
     const options = { lead: 0 };
     assert.equal(findSentenceSeekTime(captions, 12, -1, options), 9);
-    assert.equal(findSentenceSeekTime(captions, 9.2, -1, options), 4);
-    assert.equal(findSentenceSeekTime(captions, 4, -1, options), 1);
+    assert.equal(findSentenceSeekTime(captions, 9.05, -1, options), 4);
     assert.equal(findSentenceSeekTime(captions, 4, 1, options), 9);
   });
 
   await t.test('going back replays the current sentence, even shortly after it started', () => {
-    near(findSentenceSeekTime(captions, 9.5, -1), 8.6);
-    near(findSentenceSeekTime(captions, 9.2, -1), 8.6);
+    near(findSentenceSeekTime(captions, 9.5, -1), 8.85);
+    near(findSentenceSeekTime(captions, 9.15, -1), 8.85);
   });
 
   await t.test('going back at the start of a sentence goes to the previous one', () => {
-    near(findSentenceSeekTime(captions, 8.9, -1), 3.6);
-    // Right after jumping to a sentence, pressing again keeps going back
-    near(findSentenceSeekTime(captions, 3.6, -1), 0.6);
-    near(findSentenceSeekTime(captions, 3.59999, -1), 0.6);
+    // Its caption is already shown, but the previous sentence is the one just heard
+    near(findSentenceSeekTime(captions, 8.85, -1), 3.85);
+    near(findSentenceSeekTime(captions, 9.05, -1), 3.85);
+  });
+
+  await t.test('going back right after a jump keeps going back', () => {
+    near(findSentenceSeekTime(captions, 3.85, -1, { jumpTime: 3.85 }), 0.85);
+    near(findSentenceSeekTime(captions, 3.84999, -1, { jumpTime: 3.85 }), 0.85);
+    // Pressed again 0.4s later, now inside the sentence
+    near(findSentenceSeekTime(captions, 4.25, -1, { jumpTime: 3.85 }), 0.85);
+    // Long after the jump it replays the sentence
+    near(findSentenceSeekTime(captions, 4.5, -1, { jumpTime: 3.85 }), 3.85);
+    // A jump elsewhere does not count
+    near(findSentenceSeekTime(captions, 4.25, -1, { jumpTime: 12 }), 3.85);
   });
 
   await t.test('going back in the first sentence or before captions', () => {
-    near(findSentenceSeekTime(captions, 0.8, -1), 0.6);
-    assert.equal(findSentenceSeekTime(captions, 0.5, -1), 0);
+    near(findSentenceSeekTime(captions, 0.9, -1), 0.85);
+    assert.equal(findSentenceSeekTime(captions, 0.7, -1), 0);
   });
 
   await t.test('never seeks before the start of the video', () => {
-    assert.equal(findSentenceSeekTime([{ start: '0.2' }, { start: '5' }], 3, -1), 0);
+    assert.equal(findSentenceSeekTime([{ start: '0.1' }, { start: '5' }], 3, -1), 0);
   });
 
-  await t.test('honours a custom restart threshold', () => {
-    near(findSentenceSeekTime(captions, 12, -1, { restartThreshold: 5 }), 3.6);
-    near(findSentenceSeekTime(captions, 9.5, -1, { restartThreshold: 1.5 }), 3.6);
+  await t.test('honours a custom restart threshold and replay point', () => {
+    near(findSentenceSeekTime(captions, 12, -1, { jumpTime: 8.85, restartThreshold: 5 }), 3.85);
+    near(findSentenceSeekTime(captions, 9.5, -1, { replayAfter: 1 }), 3.85);
   });
 
   await t.test('skips sentences starting at the same time when going back', () => {
     const sameStart = [{ start: '1' }, { start: '4' }, { start: '4' }];
-    near(findSentenceSeekTime(sameStart, 3.6, -1), 0.6);
+    near(findSentenceSeekTime(sameStart, 3.85, -1), 0.85);
   });
 
   await t.test('going forward goes to the next sentence', () => {
-    near(findSentenceSeekTime(captions, 0, 1), 0.6);
+    near(findSentenceSeekTime(captions, 0, 1), 0.85);
     // Right after jumping to a sentence, pressing again moves on
-    near(findSentenceSeekTime(captions, 3.6, 1), 8.6);
-    near(findSentenceSeekTime(captions, 3.59999, 1), 8.6);
-    near(findSentenceSeekTime(captions, 10, 1), 14.6);
+    near(findSentenceSeekTime(captions, 3.85, 1), 8.85);
+    near(findSentenceSeekTime(captions, 3.84999, 1), 8.85);
+    near(findSentenceSeekTime(captions, 10, 1), 14.85);
   });
 
   await t.test('going forward from the last sentence returns null', () => {
@@ -389,10 +502,10 @@ test('findSentenceSeekTime', async (t) => {
   });
 
   await t.test('moves from a given sentence, e.g. one played in a loop', () => {
-    // At 8.8 the sentence at 9 is already shown, but sentence 1 (at 4) is the current one
-    near(findSentenceSeekTime(captions, 8.8, 1, { index: 1 }), 8.6);
-    near(findSentenceSeekTime(captions, 8.8, -1, { index: 1 }), 3.6);
-    near(findSentenceSeekTime(captions, 3.6, -1, { index: 1 }), 0.6);
+    // At 8.9 the sentence at 9 is already shown, but sentence 1 (at 4) is the current one
+    near(findSentenceSeekTime(captions, 8.9, 1, { index: 1 }), 8.85);
+    near(findSentenceSeekTime(captions, 8.9, -1, { index: 1 }), 3.85);
+    near(findSentenceSeekTime(captions, 3.85, -1, { index: 1 }), 0.85);
     assert.equal(findSentenceSeekTime(captions, 15.5, 1, { index: 3 }), null);
   });
 });
@@ -401,12 +514,16 @@ test('sentenceStartTime', async (t) => {
   const captions = [chunk('A.', 0.2, 1), chunk('B.', 3, 1)];
 
   await t.test('starts lead seconds before the sentence', () => {
-    assert.equal(sentenceStartTime(captions, 1), 2.6);
+    assert.equal(sentenceStartTime(captions, 1), 2.85);
     assert.equal(sentenceStartTime(captions, 1, { lead: 1 }), 2);
   });
 
+  await t.test('starts earlier for a sentence with an interpolated start', () => {
+    assert.equal(sentenceStartTime([chunk('A.', 0.2, 1), { ...chunk('B.', 3, 1), estimatedStart: true }], 1), 2.6);
+  });
+
   await t.test('never goes before the video start', () => {
-    assert.equal(sentenceStartTime(captions, 0), 0);
+    assert.equal(sentenceStartTime(captions, 0, { lead: 0.4 }), 0);
   });
 });
 
@@ -435,6 +552,15 @@ test('sentenceEndTime', async (t) => {
     assert.equal(sentenceEndTime([chunk('A.', 1, 0)], 0), Infinity);
     assert.equal(sentenceEndTime([chunk('A.', 1, 0), chunk('B.', 4, 1)], 0), 4);
   });
+});
+
+test('wordIndexAt', () => {
+  const words = [{ from: 0, to: 3, start: 1 }, { from: 4, to: 7, start: 1.5 }];
+  assert.equal(wordIndexAt(words, 0.9), -1);
+  assert.equal(wordIndexAt(words, 1), 0);
+  assert.equal(wordIndexAt(words, 1.49), 0);
+  assert.equal(wordIndexAt(words, 9), 1);
+  assert.equal(wordIndexAt(undefined, 1), -1);
 });
 
 test('langFromVssId', () => {

@@ -136,9 +136,22 @@ function mergeCaptionsIntoSentences(captions, options = {}) {
   let text = '';
   let pendingSpeakerChange = false;
   parsed.forEach(({ rawText, start, duration }) => {
-    splitOnSpeakerChange(rawText).forEach(part => {
+    // Markers (and the spaces around them) are not spoken: interpolate timings over the text without them,
+    // so a part after a marker (e.g. ">> Yes," with word times) starts when its first word starts
+    const parts = splitOnSpeakerChange(rawText)
+      .map(part => ({ ...part, text: rawText.slice(part.from, part.to).trim() }));
+    let spokenText = '';
+    parts.forEach(part => {
+      if (part.text) {
+        spokenText = joinCaptionText(spokenText, part.text);
+        part.spokenFrom = spokenText.length - part.text.length;
+      }
+    });
+    const spokenLength = spokenText.length;
+
+    parts.forEach(part => {
       pendingSpeakerChange = pendingSpeakerChange || part.speakerChange;
-      const chunkText = rawText.slice(part.from, part.to).trim();
+      const chunkText = part.text;
       if (!chunkText) {
         return;
       }
@@ -148,8 +161,10 @@ function mergeCaptionsIntoSentences(captions, options = {}) {
       text = joined;
       chunks.push({
         text: chunkText,
-        start: start + duration * part.from / rawText.length,
-        end: start + duration * part.to / rawText.length,
+        start: start + duration * part.spokenFrom / spokenLength,
+        end: start + duration * (part.spokenFrom + chunkText.length) / spokenLength,
+        // Interpolated inside the caption, not given by it
+        estimatedStart: part.spokenFrom > 0,
         offset,
         speakerChange: pendingSpeakerChange
       });
@@ -183,6 +198,7 @@ function mergeCaptionsIntoSentences(captions, options = {}) {
         text: pieceText,
         start: chunk.start + duration * cuts[i] / chunk.text.length,
         end: chunk.start + duration * cuts[i + 1] / chunk.text.length,
+        estimatedStart: cuts[i] > 0 || chunk.estimatedStart,
         startsSentence: sentenceStarts.has(chunk.offset + cuts[i]) || (i === 0 && chunk.speakerChange)
       });
     }
@@ -194,11 +210,17 @@ function mergeCaptionsIntoSentences(captions, options = {}) {
 
   const flush = () => {
     if (current) {
-      sentences.push({
+      const sentence = {
         text: current.text,
         start: current.start.toFixed(3),
         dur: (current.end - current.start).toFixed(3)
-      });
+      };
+      // The start was interpolated by character position (no word time), so it may be off
+      if (current.estimatedStart) {
+        sentence.estimatedStart = true;
+      }
+      sentence.words = current.words;
+      sentences.push(sentence);
       current = null;
     }
   };
@@ -216,7 +238,19 @@ function mergeCaptionsIntoSentences(captions, options = {}) {
       current.text = joinCaptionText(current.text, piece.text);
       current.end = Math.max(current.end, piece.end);
     } else {
-      current = { text: piece.text, start: piece.start, end: piece.end };
+      current = { text: piece.text, start: piece.start, end: piece.end, estimatedStart: piece.estimatedStart, words: [] };
+    }
+
+    // Words of the piece, for highlighting them as they are spoken. A piece is one word when captions
+    // have word times; otherwise word starts are interpolated by character position.
+    const offset = current.text.length - piece.text.length;
+    const duration = piece.end - piece.start;
+    for (const match of piece.text.matchAll(/\S+/g)) {
+      current.words.push({
+        from: offset + match.index,
+        to: offset + match.index + match[0].length,
+        start: Number((piece.start + duration * match.index / piece.text.length).toFixed(3))
+      });
     }
   });
 
@@ -243,42 +277,78 @@ function binarySearch(captions, targetTime) {
 
 // Small margin for seek precision: the video may report a time slightly before the one it was set to
 const SEEK_EPSILON = 0.05; // seconds
-// Sentence jumps land this long before the caption start, so its first word is heard in full
-// (caption timings, especially interpolated ones, often start slightly late).
+// Sentence jumps land this long before the caption start, so its first word is heard in full.
 // Captions are also shown this early, so the caption matches the sentence being jumped to.
-const SENTENCE_LEAD = 0.4; // seconds
-// Going back replays the current sentence, unless the video is still within this long of its jump point
-// (e.g. right after a jump), where it goes to the previous sentence so repeated presses keep going back
+// Kept short: in quick dialogue the previous sentence's last word is often still being spoken just before.
+const SENTENCE_LEAD = 0.15; // seconds
+// Lead for sentences whose start was interpolated by character position, which can be a few tenths late
+const ESTIMATED_SENTENCE_LEAD = 0.4; // seconds
+// Going back replays the current sentence once playback is this far past its start. Before that
+// (its caption is shown slightly early) it goes to the previous sentence, the one just heard.
+const REPLAY_AFTER = 0.1; // seconds
+// Going back again within this long of a sentence jump goes to the previous sentence instead of
+// replaying the one jumped to, so repeated presses keep going back
 const RESTART_THRESHOLD = 0.5; // seconds
 // A looped sentence keeps playing this long after its caption ends, so its last word is not cut off
 const LOOP_TAIL = 0.25; // seconds
 
+// Lead of a caption: options.lead when given, otherwise longer for an interpolated start
+function leadOf(caption, options = {}) {
+  if (options.lead !== undefined) {
+    return options.lead;
+  }
+  return caption.estimatedStart ? ESTIMATED_SENTENCE_LEAD : SENTENCE_LEAD;
+}
+
+// Time caption index is shown from: its start, its lead earlier
+function captionShowTime(captions, index, options = {}) {
+  return (parseFloat(captions[index].start) || 0) - leadOf(captions[index], options);
+}
+
 // Index of the caption shown at currentTime, tolerant of seek precision
 function captionIndexAt(captions, currentTime, options = {}) {
-  const { lead = SENTENCE_LEAD } = options;
-  return binarySearch(captions, currentTime + lead + SEEK_EPSILON);
+  const time = currentTime + SEEK_EPSILON;
+  const maxLead = options.lead !== undefined ? options.lead : Math.max(SENTENCE_LEAD, ESTIMATED_SENTENCE_LEAD);
+  let index = binarySearch(captions, time + maxLead);
+  while (index >= 0 && captionShowTime(captions, index, options) > time) {
+    index--;
+  }
+  return index;
+}
+
+// Time the caption shown changes next after currentTime, or null if it doesn't
+function nextCaptionChangeTime(captions, currentTime, options = {}) {
+  for (let next = captionIndexAt(captions, currentTime, options) + 1; next < captions.length; next++) {
+    const time = captionShowTime(captions, next, options) - SEEK_EPSILON;
+    if (time > currentTime) {
+      return time;
+    }
+  }
+  return null;
 }
 
 // Time to seek to for the previous (direction < 0) or next (direction > 0) sentence, or null if there is none.
-// Going back replays the current sentence from its start, unless the video is within restartThreshold
-// seconds of that point (already at the start), in which case it goes to the previous sentence.
-// Sentence starts are moved lead seconds earlier. options.index sets the current sentence
+// Going back replays the current sentence from its start once playback is replayAfter seconds into it,
+// otherwise (or within restartThreshold seconds after a jump to options.jumpTime) it goes to the previous one.
+// Sentence starts are moved their lead earlier. options.index sets the current sentence
 // (e.g. one played in a loop) instead of the one at currentTime.
 function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
-  const { restartThreshold = RESTART_THRESHOLD, lead = SENTENCE_LEAD } = options;
+  const { restartThreshold = RESTART_THRESHOLD, replayAfter = REPLAY_AFTER, jumpTime } = options;
   if (!captions.length) {
     return null;
   }
 
   const startOf = i => parseFloat(captions[i].start) || 0;
-  const seekTimeOf = i => Math.max(0, startOf(i) - lead);
-  const index = options.index ?? captionIndexAt(captions, currentTime, { lead });
+  const seekTimeOf = i => Math.max(0, captionShowTime(captions, i, options));
+  const index = options.index ?? captionIndexAt(captions, currentTime, options);
 
   if (direction < 0) {
     if (index < 0) {
       return 0;
     }
-    if (currentTime - seekTimeOf(index) > restartThreshold) {
+    const sinceJump = jumpTime === undefined ? Infinity : currentTime - jumpTime;
+    const justJumped = sinceJump > -SEEK_EPSILON && sinceJump <= restartThreshold;
+    if (!justJumped && currentTime - startOf(index) > replayAfter) {
       return seekTimeOf(index);
     }
     // Skip sentences starting at (almost) the same time, which would not move the video
@@ -290,18 +360,19 @@ function findSentenceSeekTime(captions, currentTime, direction, options = {}) {
   }
 
   // Skip sentences starting before the current point, which would not move forward
-  const from = options.index === undefined ? currentTime + lead : startOf(index);
+  const skip = options.index === undefined
+    ? i => seekTimeOf(i) <= currentTime + SEEK_EPSILON
+    : i => startOf(i) <= startOf(index) + SEEK_EPSILON;
   let next = index + 1;
-  while (next < captions.length && startOf(next) <= from + SEEK_EPSILON) {
+  while (next < captions.length && skip(next)) {
     next++;
   }
   return next < captions.length ? seekTimeOf(next) : null;
 }
 
-// Time to seek to for replaying sentence index: its start, lead seconds earlier
+// Time to seek to for replaying sentence index: its start, its lead earlier
 function sentenceStartTime(captions, index, options = {}) {
-  const { lead = SENTENCE_LEAD } = options;
-  return Math.max(0, (parseFloat(captions[index].start) || 0) - lead);
+  return Math.max(0, captionShowTime(captions, index, options));
 }
 
 // Time sentence index ends, for looping it: the end of its caption plus tail seconds,
@@ -321,6 +392,11 @@ function sentenceEndTime(captions, index, options = {}) {
   return end;
 }
 
+// Index of the word of a sentence spoken at time: the last one started, or -1 before the first
+function wordIndexAt(words, time) {
+  return binarySearch(words || [], time);
+}
+
 // Caption language code from a YouTube vssId, e.g. ".en" or "a.en" (auto-generated) -> "en"
 function langFromVssId(vssId) {
   return String(vssId || '').replace(/^a?\./, '') || undefined;
@@ -334,9 +410,11 @@ if (typeof module !== 'undefined' && module.exports) {
     mergeCaptionsIntoSentences,
     binarySearch,
     captionIndexAt,
+    nextCaptionChangeTime,
     findSentenceSeekTime,
     sentenceStartTime,
     sentenceEndTime,
+    wordIndexAt,
     langFromVssId
   };
 }

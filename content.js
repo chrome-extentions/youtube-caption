@@ -12,35 +12,112 @@ let captionsData = [];
 let captionsJson = [];
 // vssId of the caption track shown
 let captionsTrackVssId = '';
-let poToken = '';
+// PO tokens by video id: YouTube only returns captions for a video with a token issued for that video
+const poTokens = new Map();
 // PO token used by the last caption load, and an id to ignore loads that were superseded
 let captionsLoadToken = null;
 let captionsLoadId = 0;
+// Callbacks waiting for a PO token: { videoId, resolve }
 let poTokenWaiters = [];
 // Index in captionsJson of the sentence played in a loop, or -1 when looping is off
 let loopSentenceIndex = -1;
 let loopTimer = 0;
+// Time the last sentence jump seeked to, so going back again right after it keeps going back
+let lastSentenceJumpTime = null;
+// Shows the next caption on time: timeupdate only fires a few times a second
+let captionTimer = 0;
 
-// Toggling subtitles makes the player request captions, which lets background.js catch its PO token
-function toggleSubtitles() {
-  const subtitleButton = document.querySelector('.ytp-subtitles-button-icon');
-  subtitleButton?.click();
-  subtitleButton?.click();
+function videoIdOf(url) {
+  try {
+    return new URL(url, location.href).searchParams.get('v') || '';
+  } catch (error) {
+    return '';
+  }
 }
 
-// Resolves with the next PO token found, or the current one after the timeout
-function waitForPoToken(timeoutMs = 5000) {
+// Keep a PO token from a caption request for videoId, and give it to loads waiting for it
+function rememberPoToken(videoId, token) {
+  if (!videoId || !token) {
+    return;
+  }
+  poTokens.set(videoId, token);
+  const waiting = poTokenWaiters.filter(waiter => waiter.videoId === videoId);
+  poTokenWaiters = poTokenWaiters.filter(waiter => waiter.videoId !== videoId);
+  waiting.forEach(waiter => waiter.resolve(token));
+
+  // Captions of this video came back empty with another token: reload them with this one
+  if (videoId === videoIdOf(location.href) && !captionsJson.length &&
+      captionsLoadToken !== null && captionsLoadToken !== token) {
+    captionsLoading = loadCaptionJson(location.href);
+  }
+}
+
+// Keep the PO token of a caption request seen in the page's resource timing
+function rememberPoTokenFromEntry(entry) {
+  if (!entry.name.includes('/api/timedtext')) {
+    return;
+  }
+  try {
+    const url = new URL(entry.name);
+    rememberPoToken(url.searchParams.get('v'), url.searchParams.get('pot'));
+  } catch (error) {
+    // Not a URL
+  }
+}
+
+// The player's own caption requests carry a PO token: pick it up from the page's resource timing,
+// also from requests made before this script was loaded. Unlike background.js, this also works when the
+// request happened before the extension was (re)loaded.
+performance.getEntriesByType('resource').forEach(rememberPoTokenFromEntry);
+try {
+  // The observer still gets entries once the resource timing buffer is full
+  new PerformanceObserver(list => list.getEntries().forEach(rememberPoTokenFromEntry))
+    .observe({ type: 'resource', buffered: true });
+} catch (error) {
+  console.warn('Could not observe resource timing for PO tokens:', error);
+}
+
+// Toggling subtitles makes the player request captions, which carry its PO token.
+// The two clicks are spaced so the player has time to send the request in between.
+async function toggleSubtitles() {
+  const subtitleButton = document.querySelector('.ytp-subtitles-button');
+  if (!subtitleButton) {
+    return;
+  }
+  subtitleButton.click();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  subtitleButton.click();
+}
+
+// Resolves with the next PO token found for videoId, or the known one (or '') after the timeout
+function waitForPoToken(videoId, timeoutMs = 5000) {
   return new Promise(resolve => {
-    const waiter = token => {
-      clearTimeout(timer);
-      resolve(token);
+    const waiter = {
+      videoId,
+      resolve: token => {
+        clearTimeout(timer);
+        resolve(token);
+      }
     };
     const timer = setTimeout(() => {
       poTokenWaiters = poTokenWaiters.filter(w => w !== waiter);
-      resolve(poToken);
+      resolve(poTokens.get(videoId) || '');
     }, timeoutMs);
     poTokenWaiters.push(waiter);
   });
+}
+
+// PO token for videoId: the one already seen, unless fresh (e.g. after empty captions) or there is none,
+// in which case subtitles are toggled to make the player request captions with a token
+async function getPoToken(videoId, { fresh = false } = {}) {
+  performance.getEntriesByType('resource').forEach(rememberPoTokenFromEntry);
+  const known = poTokens.get(videoId);
+  if (known && !fresh) {
+    return known;
+  }
+  const tokenFound = waitForPoToken(videoId);
+  await toggleSubtitles();
+  return tokenFound;
 }
 
 if (!video) {
@@ -111,7 +188,7 @@ async function updatePopup(captions) {
     const translatedCaption = await getTranslation(caption, translateLang);
     // Skip translations that arrive after the caption (or caption track) already changed
     if (captions === captionsJson && closestIndex === currentCaptionIndex) {
-      updateCaption(caption, translatedCaption);
+      updateCaption(caption, translatedCaption, captions[closestIndex].words);
     }
   } catch (error) {
     console.error('Error fetching translation:', error);
@@ -138,10 +215,14 @@ function seekSentence(direction) {
     return;
   }
   // While looping, move from the looped sentence, even when playback is already near the next one
-  const options = loopSentenceIndex >= 0 ? { index: loopSentenceIndex } : {};
+  const options = { jumpTime: lastSentenceJumpTime ?? undefined };
+  if (loopSentenceIndex >= 0) {
+    options.index = loopSentenceIndex;
+  }
   const time = findSentenceSeekTime(captionsJson, video.currentTime, direction, options);
   if (time !== null) {
     seekTo(time);
+    lastSentenceJumpTime = time;
   }
 }
 
@@ -206,8 +287,26 @@ function checkSentenceLoop() {
   }
 }
 
+// Update the caption exactly when the next one is due, as timeupdate may only fire after it started
+function scheduleCaptionUpdate() {
+  clearTimeout(captionTimer);
+  if (!pipWindowState.window || video.paused || loopSentenceIndex >= 0) {
+    return;
+  }
+  const next = nextCaptionChangeTime(captionsJson, video.currentTime);
+  if (next === null) {
+    return;
+  }
+  const remaining = (next - video.currentTime) / (video.playbackRate || 1);
+  if (remaining < 0.5) {
+    // A few milliseconds late, so the next caption is the one found at that time
+    captionTimer = setTimeout(() => updatePopup(captionsJson), Math.max(0, remaining * 1000) + 5);
+  }
+}
+
 async function updateTimeListener() {
   checkSentenceLoop();
+  scheduleCaptionUpdate();
   await updatePopup(captionsJson);
 }
 
@@ -274,18 +373,13 @@ async function getCaptionJson(baseUrl, lang) {
 
 // Load the caption tracks of the page. YouTube returns empty captions without a PO token,
 // so get one from the player first (always when fresh, e.g. after an empty result).
-async function loadCaptionJson(youtubeUrl, { fresh = false } = {}) {
+// Loads the track with vssId when the video has it, otherwise the default one.
+async function loadCaptionJson(youtubeUrl, { fresh = false, vssId = '' } = {}) {
   const loadId = ++captionsLoadId;
   console.log('Loading caption JSON...');
 
   try {
-    if (!poToken || fresh) {
-      const tokenFound = waitForPoToken();
-      toggleSubtitles();
-      await tokenFound;
-    }
-
-    const token = poToken;
+    const token = await getPoToken(videoIdOf(youtubeUrl), { fresh });
     // Set before fetching: our own caption request reports this token again
     captionsLoadToken = token;
     const captionList = await getCaptionList(youtubeUrl);
@@ -297,7 +391,7 @@ async function loadCaptionJson(youtubeUrl, { fresh = false } = {}) {
       };
     });
 
-    const defaultCaption = tracks[1] || tracks[0];
+    const defaultCaption = (vssId && tracks.find(track => track.vssId === vssId)) || tracks[1] || tracks[0];
     const captions = defaultCaption
       ? await getCaptionJson(defaultCaption.baseUrl, langFromVssId(defaultCaption.vssId))
       : [];
@@ -310,6 +404,7 @@ async function loadCaptionJson(youtubeUrl, { fresh = false } = {}) {
     captionsJson = captions;
     captionsTrackVssId = defaultCaption?.vssId || '';
     currentCaptionIndex = -1;
+    lastSentenceJumpTime = null;
     setSentenceLoop(-1);
     console.log(`Caption JSON loaded: ${captions.length} sentences.`);
     // Captions may arrive after the PiP window already showed "No captions found" (e.g. a reload with a new PO token)
@@ -332,6 +427,16 @@ async function waitForCaptions() {
     loading = captionsLoading;
     await loading;
   } while (loading !== captionsLoading);
+}
+
+// Load the captions again with a fresh PO token, from the Retry button shown when none were found.
+// Keeps the selected caption track when the video has it.
+async function retryCaptions() {
+  setCaptionStatus('Loading captions…', { loading: true });
+  captionsLoading = loadCaptionJson(window.location.href, { fresh: true, vssId: captionsTrackVssId });
+  await waitForCaptions();
+  showCaptionsLoadResult();
+  updateTimeListener();
 }
 
 async function getStoredUrl() {
@@ -442,15 +547,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     togglePictureInPicture();
     sendResponse({ received: true });
   } else if (request.type === "POT_FOUND" && request.poToken) {
-    poToken = request.poToken;
-    const waiters = poTokenWaiters;
-    poTokenWaiters = [];
-    waiters.forEach(resolve => resolve(poToken));
-
-    // Captions came back empty with another token: reload them with this one
-    if (!captionsJson.length && captionsLoadToken !== null && captionsLoadToken !== poToken) {
-      captionsLoading = loadCaptionJson(window.location.href);
-    }
+    rememberPoToken(request.videoId, request.poToken);
   }
   // return true; // Keep the message channel open for the async response
 });
@@ -462,12 +559,14 @@ document.addEventListener('yt-page-data-updated', async () => {
   updateCaption('', '');
   setCaptionStatus('Loading captions…', { loading: true });
   currentCaptionIndex = -1;
+  lastSentenceJumpTime = null;
+  clearTimeout(captionTimer);
   captionsData = [];
   captionsJson = [];
   setSentenceLoop(-1);
   translationCache.clear();
   captionsLoadToken = null;
-  captionsLoading = loadCaptionJson(window.location.href, { fresh: true });
+  captionsLoading = loadCaptionJson(window.location.href);
   await waitForCaptions();
   showCaptionsLoadResult();
 });
