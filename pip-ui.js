@@ -17,6 +17,7 @@ const ICONS = {
   back5: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.3" text-anchor="middle">5</text></svg>',
   forward5: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/><text x="12" y="16.3" text-anchor="middle">5</text></svg>',
   loop: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/><path d="M13 15V9h-1l-2 1v1h1.5v4H13z"/></svg>',
+  loopVideo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>',
   settings: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.47.47 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.3 5.71a1 1 0 0 0-1.41 0L12 10.59 7.11 5.7A1 1 0 0 0 5.7 7.11L10.59 12 5.7 16.89a1 1 0 1 0 1.41 1.41L12 13.41l4.89 4.89a1 1 0 0 0 1.41-1.41L13.41 12l4.89-4.89a1 1 0 0 0 0-1.4z"/></svg>'
 };
@@ -324,6 +325,7 @@ function pipTemplate() {
             <button type="button" class="icon-btn" id="nextSentenceButton" title="Next sentence (→)" aria-label="Next sentence">${ICONS.nextSentence}</button>
           </div>
           <div class="bar-side right">
+            <button type="button" class="icon-btn" id="loopVideoButton" title="Loop video (L)" aria-label="Loop video" aria-pressed="false">${ICONS.loopVideo}</button>
             <button type="button" class="icon-btn" id="loopButton" title="Loop sentence (R)" aria-label="Loop sentence" aria-pressed="false">${ICONS.loop}</button>
             <button type="button" class="icon-btn" id="settingsButton" title="Settings" aria-label="Settings" aria-expanded="false">${ICONS.settings}</button>
           </div>
@@ -346,6 +348,7 @@ function pipTemplate() {
             <dt><kbd>→</kbd></dt><dd>Next sentence</dd>
             <dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 5 seconds</dd>
             <dt><kbd>R</kbd></dt><dd>Loop sentence on / off</dd>
+            <dt><kbd>L</kbd></dt><dd>Loop video on / off</dd>
             <dt><kbd>C</kbd></dt><dd>Copy sentence</dd>
             <dt><kbd>Esc</kbd></dt><dd>Close settings</dd>
           </dl>
@@ -481,6 +484,11 @@ function renderLoopState(looping) {
   pipElement('loopButton')?.setAttribute('aria-pressed', String(looping));
 }
 
+// Show whether the whole video is played in a loop
+function renderVideoLoopState() {
+  pipElement('loopVideoButton')?.setAttribute('aria-pressed', String(videoLoop));
+}
+
 // Briefly show a short notice at the top of the PiP window
 function showToast(text) {
   const toast = pipElement('toast');
@@ -562,6 +570,8 @@ async function createContent(pipWindow) {
   $('next5sButton').addEventListener('click', () => seekBy(5));
   $('loopButton').addEventListener('click', toggleSentenceLoop);
   renderLoopState(loopSentenceIndex >= 0);
+  $('loopVideoButton').addEventListener('click', toggleVideoLoop);
+  renderVideoLoopState();
 
   // Follow the spoken word every frame: timeupdate only fires a few times a second. The Pip window's
   // own frames keep running while the YouTube tab is in the background.
@@ -713,6 +723,9 @@ async function createContent(pipWindow) {
     } else if (isLetter('r')) {
       event.preventDefault();
       toggleSentenceLoop();
+    } else if (isLetter('l')) {
+      event.preventDefault();
+      toggleVideoLoop();
     } else if (isSpace) {
       event.preventDefault();
       togglePlay();

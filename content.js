@@ -241,7 +241,7 @@ function setSentenceLoop(index) {
 function toggleSentenceLoop() {
   if (loopSentenceIndex >= 0) {
     setSentenceLoop(-1);
-    showToast('Loop off');
+    showToast('Sentence loop off');
     return;
   }
   const index = captionIndexAt(captionsJson, video.currentTime);
@@ -251,6 +251,68 @@ function toggleSentenceLoop() {
   }
   setSentenceLoop(index);
   showToast('Looping sentence');
+}
+
+// Whether the whole video plays again from the start when it ends. Applied with the video's loop attribute,
+// which YouTube's Loop option (right-click menu) also sets. Kept here too because the player clears the
+// attribute when it switches to an ad, so it has to be set again when the video comes back.
+let videoLoop = !!video?.loop;
+// When the media source last changed (e.g. switching to or from an ad), to tell it from the Loop option
+let lastVideoSourceChange = -Infinity;
+// A source change this close to the loop attribute being cleared means the player cleared it
+const SOURCE_CHANGE_WINDOW = 1000; // ms
+
+function isAdShowing() {
+  return !!document.querySelector('#movie_player.ad-showing');
+}
+
+// Set the loop attribute to the video loop state. Ads never loop.
+function applyVideoLoop() {
+  const loop = videoLoop && !isAdShowing();
+  if (video.loop !== loop) {
+    video.loop = loop;
+  }
+  renderVideoLoopState();
+}
+
+function toggleVideoLoop() {
+  videoLoop = !videoLoop;
+  applyVideoLoop();
+  showToast(videoLoop ? 'Looping video' : 'Video loop off');
+}
+
+// The loop attribute changed outside applyVideoLoop: YouTube's Loop option, or the player clearing it
+function onVideoLoopAttributeChange() {
+  renderVideoLoopState();
+  if (video.loop === videoLoop || isAdShowing()) {
+    return;
+  }
+  if (video.loop) {
+    // Turned on with YouTube's Loop option
+    videoLoop = true;
+    return;
+  }
+  // Cleared: by the player when it switches to an ad (the source changes just before or after), otherwise
+  // by the Loop option. Wait a moment to tell them apart.
+  const clearedAt = performance.now();
+  setTimeout(() => {
+    const sourceChanged = Math.abs(lastVideoSourceChange - clearedAt) <= SOURCE_CHANGE_WINDOW;
+    if (!video.loop && !sourceChanged && !isAdShowing()) {
+      videoLoop = false;
+      renderVideoLoopState();
+    }
+  }, SOURCE_CHANGE_WINDOW);
+}
+
+if (video) {
+  new MutationObserver(onVideoLoopAttributeChange).observe(video, { attributes: true, attributeFilter: ['loop'] });
+  ['emptied', 'loadstart', 'durationchange'].forEach(type => {
+    video.addEventListener(type, () => {
+      lastVideoSourceChange = performance.now();
+    });
+  });
+  // Back from an ad: set the loop attribute again
+  ['loadedmetadata', 'playing'].forEach(type => video.addEventListener(type, applyVideoLoop));
 }
 
 // Jump back to the start of the looped sentence once playback reaches its end.
@@ -270,7 +332,7 @@ function checkSentenceLoop() {
     const index = captionIndexAt(captionsJson, time);
     setSentenceLoop(index);
     if (index < 0) {
-      showToast('Loop off');
+      showToast('Sentence loop off');
     }
     return;
   }
@@ -561,6 +623,8 @@ document.addEventListener('yt-page-data-updated', async () => {
   currentCaptionIndex = -1;
   lastSentenceJumpTime = null;
   clearTimeout(captionTimer);
+  videoLoop = false;
+  applyVideoLoop();
   captionsData = [];
   captionsJson = [];
   setSentenceLoop(-1);

@@ -8,7 +8,8 @@ A Chrome extension that shows YouTube captions, with a translation underneath, i
 - **Whole sentences**: caption fragments are merged into complete sentences before they are translated, so translations keep their context. Abbreviations like "Mr." or "e.g.", decimal numbers, Chinese and Japanese text, and speaker changes (`>>`) are handled.
 - **Word highlighting**: the word being spoken is highlighted as the sentence plays, karaoke style. Auto-generated captions have a time for each word; for other captions the times are estimated from character position.
 - **Sentence navigation**: go back to the start of the sentence or jump to the next one, instead of skipping a fixed 5 seconds.
-- **Floating player controls**: play/pause, previous/next sentence, back/forward 5 seconds, sentence loop, and a seek bar.
+- **Floating player controls**: play/pause, previous/next sentence, back/forward 5 seconds, sentence and video loop, and a seek bar.
+- **Loop the video**: press `L` or the repeat button to play the whole video again from the start when it ends. It stays in step with YouTube's own Loop option.
 - **Loop a sentence**: press `R` or the loop button to replay the current sentence over and over, for shadowing or hard-to-hear parts. Jumping to another sentence keeps looping, now that sentence.
 - **Copy a sentence**: press `C` to copy the sentence on screen, for example to save it to your notes or flashcards.
 - **Settings with live preview**: caption track, translation language, color, font size, and show/hide for each line. Settings are saved with your Chrome profile.
@@ -44,6 +45,7 @@ Click the caption window first so it has focus.
 | `→` | Next sentence |
 | `Shift` + `←` / `→` | Back / forward 5 seconds |
 | `R` | Loop the current sentence on / off |
+| `L` | Loop the whole video on / off |
 | `C` | Copy the current sentence to the clipboard |
 | `Esc` | Close settings |
 
