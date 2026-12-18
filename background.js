@@ -80,3 +80,28 @@ chrome.webRequest.onSendHeaders.addListener(
   {urls: ["*://*.youtube.com/*"]},
   ["requestHeaders"]
 );
+
+// Caption tracks in the player's own response, read in the page's world (content scripts can't call the player).
+// The player's response follows SPA navigation, unlike the HTML of the first page loaded.
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.type !== 'GET_PLAYER_CAPTIONS' || !sender.tab?.id) {
+    return;
+  }
+  chrome.scripting.executeScript({
+    target: { tabId: sender.tab.id, frameIds: [sender.frameId ?? 0] },
+    world: 'MAIN',
+    func: () => {
+      const response = document.getElementById('movie_player')?.getPlayerResponse?.();
+      return {
+        videoId: response?.videoDetails?.videoId || '',
+        captionTracks: response?.captions?.playerCaptionsTracklistRenderer?.captionTracks || []
+      };
+    }
+  })
+    .then(([result]) => sendResponse(result?.result || null))
+    .catch(error => {
+      console.warn('Could not read caption tracks from the player:', error);
+      sendResponse(null);
+    });
+  return true; // sendResponse is called asynchronously
+});

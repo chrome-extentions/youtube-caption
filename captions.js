@@ -402,6 +402,71 @@ function langFromVssId(vssId) {
   return String(vssId || '').replace(/^a?\./, '') || undefined;
 }
 
+// Caption tracks listed in a watch page's HTML (in its player response), or [] when it lists none.
+// Takes the JSON array after "captionTracks" by matching brackets, so it works whatever fields the tracks have.
+function extractCaptionTracks(html) {
+  const key = '"captionTracks":';
+  const keyAt = html.indexOf(key);
+  if (keyAt < 0) {
+    return [];
+  }
+  const start = keyAt + key.length;
+  if (html[start] !== '[') {
+    return [];
+  }
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < html.length; i++) {
+    const char = html[i];
+    if (inString) {
+      if (char === '\\') {
+        i++;
+      } else if (char === '"') {
+        inString = false;
+      }
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '[' || char === '{') {
+      depth++;
+    } else if (char === ']' || char === '}') {
+      depth--;
+      if (depth === 0) {
+        return JSON.parse(html.slice(start, i + 1));
+      }
+    }
+  }
+  return [];
+}
+
+// Display name of a caption track: YouTube gives it as simpleText or as text runs
+function captionTrackName(track) {
+  const name = track?.name;
+  return name?.simpleText ?? name?.runs?.map(run => run.text).join('') ?? track?.languageCode ?? '';
+}
+
+// PO tokens seen for each video. add() tells whether a token is new: tokens of requests already seen come back
+// again (getPoToken rescans every caption request, and the extension's own requests carry the token they used),
+// and reacting to those again would reload the captions over and over.
+function createPoTokenStore() {
+  const latest = new Map();
+  const seen = new Set();
+  return {
+    add(videoId, token) {
+      const key = `${videoId}|${token}`;
+      if (!videoId || !token || seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      latest.set(videoId, token);
+      return true;
+    },
+    // The newest token seen for videoId
+    get(videoId) {
+      return latest.get(videoId);
+    }
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     joinCaptionText,
@@ -415,6 +480,9 @@ if (typeof module !== 'undefined' && module.exports) {
     sentenceStartTime,
     sentenceEndTime,
     wordIndexAt,
-    langFromVssId
+    langFromVssId,
+    extractCaptionTracks,
+    captionTrackName,
+    createPoTokenStore
   };
 }

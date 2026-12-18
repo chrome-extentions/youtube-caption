@@ -13,7 +13,7 @@ let captionsJson = [];
 // vssId of the caption track shown
 let captionsTrackVssId = '';
 // PO tokens by video id: YouTube only returns captions for a video with a token issued for that video
-const poTokens = new Map();
+const poTokens = createPoTokenStore();
 // PO token used by the last caption load, and an id to ignore loads that were superseded
 let captionsLoadToken = null;
 let captionsLoadId = 0;
@@ -40,11 +40,16 @@ function rememberPoToken(videoId, token) {
   if (!videoId || !token) {
     return;
   }
-  poTokens.set(videoId, token);
   const waiting = poTokenWaiters.filter(waiter => waiter.videoId === videoId);
   poTokenWaiters = poTokenWaiters.filter(waiter => waiter.videoId !== videoId);
   waiting.forEach(waiter => waiter.resolve(token));
 
+  // Only a token not seen before can be a reason to reload. Reloading for one seen before looped forever:
+  // the reload rescans the old requests (getPoToken) before it sets captionsLoadToken, finds the same token
+  // again and reloads again, firing thousands of requests until YouTube blocks the session.
+  if (!poTokens.add(videoId, token)) {
+    return;
+  }
   // Captions of this video came back empty with another token: reload them with this one
   if (videoId === videoIdOf(location.href) && !captionsJson.length &&
       captionsLoadToken !== null && captionsLoadToken !== token) {
@@ -372,23 +377,32 @@ async function updateTimeListener() {
   await updatePopup(captionsJson);
 }
 
-async function getCaptionList(youtubeUrl) {
-  var CAPTIONABLE_REGEX = /(\[{"baseUrl":.*"trackName":"(.*?)"}\])/;
-  return fetch(youtubeUrl)
-    .then(response => response.text())
-    .then(youtubeHtml => {
-      const matchData = youtubeHtml.match(CAPTIONABLE_REGEX);
+// Caption tracks the player itself loaded for videoId (empty when the video has none, or can't be played),
+// read by background.js in the page's world, or null when they can't be read or the player has not loaded that video yet
+async function getPlayerCaptionTracks(videoId) {
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'GET_PLAYER_CAPTIONS' });
+    return response?.videoId === videoId ? response.captionTracks : null;
+  } catch (error) {
+    console.warn('Could not read caption tracks from the player:', error);
+    return null;
+  }
+}
 
-      if (matchData && matchData.length > 1) {
-        return JSON.parse(matchData[1]);
-      } else {
-        throw new Error("No captions data found.");
-      }
-    })
-    .catch(error => {
-      console.error('Error fetching or parsing YouTube HTML:', error);
-      throw error;
-    });
+// Caption tracks of the video: the player's own, or when the player hasn't loaded it, those in the watch page's
+// HTML. An empty list means the video has no captions. The page is not fetched again when the player already
+// answered: it is a large request, and one too many when YouTube is already limiting the session.
+async function getCaptionList(youtubeUrl) {
+  const playerTracks = await getPlayerCaptionTracks(videoIdOf(youtubeUrl));
+  if (playerTracks) {
+    return playerTracks;
+  }
+  const html = await (await fetch(youtubeUrl)).text();
+  const tracks = extractCaptionTracks(html);
+  if (!tracks.length) {
+    console.warn('No caption tracks found for this video.');
+  }
+  return tracks;
 }
 
 // Download a caption track and merge it into sentences.
@@ -448,7 +462,7 @@ async function loadCaptionJson(youtubeUrl, { fresh = false, vssId = '' } = {}) {
     const tracks = captionList.map(caption => {
       return {
         baseUrl: `${caption['baseUrl']}&pot=${token}&c=WEB`,
-        name: caption['name']['simpleText'],
+        name: captionTrackName(caption),
         vssId: caption['vssId']
       };
     });

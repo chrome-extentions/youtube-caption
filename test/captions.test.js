@@ -12,7 +12,10 @@ const {
   sentenceStartTime,
   sentenceEndTime,
   wordIndexAt,
-  langFromVssId
+  langFromVssId,
+  extractCaptionTracks,
+  captionTrackName,
+  createPoTokenStore
 } = require('../captions.js');
 
 const chunk = (text, start, dur) => ({ text, start: String(start), dur: String(dur) });
@@ -568,4 +571,67 @@ test('langFromVssId', () => {
   assert.equal(langFromVssId('a.en'), 'en');
   assert.equal(langFromVssId('.pt-BR'), 'pt-BR');
   assert.equal(langFromVssId(undefined), undefined);
+});
+
+test('extractCaptionTracks', async (t) => {
+  const track = (vssId, extra = '') =>
+    `{"baseUrl":"https://www.youtube.com/api/timedtext?v=x\\u0026lang=${vssId}","name":{"simpleText":"Track ${vssId}"},"vssId":"${vssId}","trackName":""${extra}}`;
+  const page = tracks => `<script>var ytInitialPlayerResponse = {"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[${tracks.join(',')}],"audioTracks":[{"captionTrackIndices":[0]}]}},"storyboards":{}};</script>`;
+
+  await t.test('reads the caption tracks of a watch page', () => {
+    const tracks = extractCaptionTracks(page([track('.vi'), track('a.vi', ',"kind":"asr"')]));
+    assert.deepEqual(tracks.map(t => t.vssId), ['.vi', 'a.vi']);
+    assert.equal(tracks[0].baseUrl, 'https://www.youtube.com/api/timedtext?v=x&lang=.vi');
+  });
+
+  await t.test('reads tracks whose last field is not trackName', () => {
+    const tracks = extractCaptionTracks(page([track('.en', ',"isDefault":true')]));
+    assert.deepEqual(tracks.map(t => t.vssId), ['.en']);
+  });
+
+  await t.test('ignores brackets and quotes inside strings', () => {
+    const html = '{"captionTracks":[{"name":{"simpleText":"a ] \\"b\\" [ c"},"vssId":".en"}],"x":[1]}';
+    assert.deepEqual(extractCaptionTracks(html), [{ name: { simpleText: 'a ] "b" [ c' }, vssId: '.en' }]);
+  });
+
+  await t.test('is empty for a page without caption tracks', () => {
+    assert.deepEqual(extractCaptionTracks('<html>{"playabilityStatus":{"status":"OK"}}</html>'), []);
+    assert.deepEqual(extractCaptionTracks(''), []);
+  });
+
+  await t.test('is empty for a cut-off list', () => {
+    assert.deepEqual(extractCaptionTracks('{"captionTracks":[{"vssId":".en"'), []);
+  });
+});
+
+test('captionTrackName', () => {
+  assert.equal(captionTrackName({ name: { simpleText: 'English' } }), 'English');
+  assert.equal(captionTrackName({ name: { runs: [{ text: 'English ' }, { text: '(auto)' }] } }), 'English (auto)');
+  assert.equal(captionTrackName({ languageCode: 'en' }), 'en');
+  assert.equal(captionTrackName({}), '');
+});
+
+test('createPoTokenStore', async (t) => {
+  await t.test('a token is new only the first time it is seen for a video', () => {
+    const store = createPoTokenStore();
+    assert.equal(store.add('v1', 'A'), true);
+    assert.equal(store.add('v1', 'A'), false);
+    assert.equal(store.add('v2', 'A'), true);
+    assert.equal(store.get('v1'), 'A');
+  });
+
+  await t.test('an old token seen again does not replace the latest one', () => {
+    const store = createPoTokenStore();
+    store.add('v1', 'A');
+    store.add('v1', 'B');
+    assert.equal(store.add('v1', 'A'), false);
+    assert.equal(store.get('v1'), 'B');
+  });
+
+  await t.test('ignores a missing video id or token', () => {
+    const store = createPoTokenStore();
+    assert.equal(store.add('', 'A'), false);
+    assert.equal(store.add('v1', null), false);
+    assert.equal(store.get('v1'), undefined);
+  });
 });
